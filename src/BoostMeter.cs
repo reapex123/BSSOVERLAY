@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -40,13 +40,11 @@ public sealed record BoostRun(DateTime When, double Seconds, long? Start, long? 
 public sealed class BoostMeter
 {
     private readonly object _lock = new();
-    private long? _start, _end, _before; private long _spent; private double _from, _to = double.NegativeInfinity; private DateTime _when;
+    private readonly HoneyCount _count = new(); private double _from, _to = double.NegativeInfinity; private DateTime _when;
     private readonly TrueRate _honey = new(), _pollen = new(); private readonly BoostCurve _curve = new(); private double _fed;
     // Tallene lige nu følges hele tiden, også når der ikke er et boost i gang.
     private readonly TrueRate _hps = new(), _pps = new();
-    private bool _running, _any; private int _odd;
-    /// <summary>Falder honningen, eller hopper den langt, skal det nye tal ses så mange gange i træk (knap to sekunder), før det tæller.</summary>
-    private const int Sure = 12;
+    private bool _running, _any;
 
     public bool Running { get { lock (_lock) return _running; } }
     /// <summary>Er der noget at vise: et boost i gang eller et, der er slut?</summary>
@@ -56,17 +54,17 @@ public sealed class BoostMeter
 
     public void Start(double now)
     {
-        lock (_lock) { _running = _any = true; _start = _end = _before = null; _spent = 0; _odd = 0; _from = now; _when = DateTime.Now; _honey.Clear(); _pollen.Clear(); _curve.Clear(); _fed = now; }
+        lock (_lock) { _running = _any = true; _count.Clear(); _from = now; _when = DateTime.Now; _honey.Clear(); _pollen.Clear(); _curve.Clear(); _fed = now; }
     }
 
     public BoostRun Stop(double now)
     {
-        lock (_lock) { _running = false; _to = now; return Now(now); }
+        lock (_lock) { if (_running) _count.Finish(); _running = false; _to = now; return Now(now); }
     }
 
     public BoostRun Now(double now)
     {
-        lock (_lock) return new BoostRun(_when, (_running ? now : _to) - _from, _start, _end, _spent, _honey.Best, _pollen.Best, _pollen.Average);
+        lock (_lock) return new BoostRun(_when, (_running ? now : _to) - _from, _count.Start, _count.End, _count.Spent, _count.Peak, _pollen.Best, _pollen.Average);
     }
 
     /// <summary>HPS og PPS lige nu og kurven indtil nu.</summary>
@@ -82,24 +80,12 @@ public sealed class BoostMeter
         {
             double now = _fed = time ?? _fed + 0.1; _hps.Feed(read.HoneyRate, now); _pps.Feed(read.PollenRate, now);
             if (!_running) return;
-            if (read.Honey is { } h)
-            {
-                // Et tal tæller først, når det næste passer med det. Et enkelt fejllæst ciffer må aldrig blive til honning, man har tjent eller brugt.
-                if (_before is { } b && Near(h, b))
-                {
-                    if (_end is not { } old) { _start = b; _end = h; }
-                    else if (h >= old && Near(h, old)) { _end = h; _odd = 0; }
-                    else if (++_odd >= Sure) { if (h < old) _spent += old - h; _end = h; _odd = 0; }
-                }
-                else _odd = 0;
-                _before = h;
-            }
+            _count.Feed(read.Honey, read.HoneyRate, now);
             _honey.Feed(read.HoneyRate, now); _pollen.Feed(read.PollenRate, now);
             if (_honey.Now(now) is not null || _pollen.Now(now) is not null) _curve.Add(now - _from, _honey.Now(now), _pollen.Now(now));
         }
     }
 
-    private static bool Near(long a, long b) => Math.Abs(a - b) <= Math.Max(b / 50, 1_000_000);
 }
 
 /// <summary>Kurven for et boost: ét punkt for hvert lille stykke tid.</summary>
@@ -201,10 +187,7 @@ public sealed class BoostWindow : FloatingWindow
     private readonly Settings _settings;
     private readonly Viewbox _scale;
     private readonly Outlined _title = new("", 22, FontWeights.Black), _time = new("", 22, FontWeights.Black), _earned = new("", 38, FontWeights.Black);
-    private readonly Outlined[] _values = [.. Enumerable.Range(0, 2).Select(_ => new Outlined("", 18) { HorizontalAlignment = HorizontalAlignment.Right })];
-    private readonly Outlined[] _now = [.. Enumerable.Range(0, 2).Select(_ => new Outlined("", 29, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Left })];
-    private readonly Outlined[] _rates = [.. Enumerable.Range(0, 4).Select(_ => new Outlined("", 16) { HorizontalAlignment = HorizontalAlignment.Right })];
-    private readonly Spark[] _curves = [new(Gold), new(White)];
+    private readonly Outlined[] _values = [.. Enumerable.Range(0, 4).Select(_ => new Outlined("", 18) { HorizontalAlignment = HorizontalAlignment.Right })];
     private readonly Outlined _second = new("End honey", 16) { HorizontalAlignment = HorizontalAlignment.Left };
     private readonly System.Windows.Shapes.Ellipse _dot = new() { Width = 13, Height = 13, Margin = new Thickness(0, 0, 8, 3), VerticalAlignment = VerticalAlignment.Center };
     internal static readonly Brush Gold = Tile.Frozen(0xFF, 0xD2, 0x3E), White = Tile.Frozen(0xF2, 0xF6, 0xF8);
@@ -218,26 +201,14 @@ public sealed class BoostWindow : FloatingWindow
         DockPanel.SetDock(_time, Dock.Right); head.Children.Add(_time); head.Children.Add(left);
         var grid = new Grid { Margin = new Thickness(0, 2, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new ColumnDefinition());
-        string[] names = ["Start honey", ""];
-        for (int i = 0; i < 2; i++)
+        string[] names = ["Start honey", "", "Peak honey", "Average honey"];
+        for (int i = 0; i < names.Length; i++)
         {
             grid.RowDefinitions.Add(new RowDefinition());
             var name = i == 1 ? _second : new Outlined(names[i], 16) { HorizontalAlignment = HorizontalAlignment.Left };
             Grid.SetRow(name, i); Grid.SetRow(_values[i], i); Grid.SetColumn(_values[i], 1); grid.Children.Add(name); grid.Children.Add(_values[i]);
         }
-        // HPS og PPS ved siden af hinanden, hver med sin egen kurve: de er så forskellige i størrelse, at den ene ville blive flad i den andens.
-        var rates = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-7, 0, -7, 4) };
-        for (int i = 0; i < 2; i++)
-        {
-            var side = new StackPanel { Margin = new Thickness(7, 0, 7, 0) };
-            side.Children.Add(new Outlined(i == 0 ? "Honey per second" : "Pollen per second", 14.5, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Left }); side.Children.Add(_now[i]);
-            for (int j = 0; j < 2; j++)
-            {
-                var line = new Grid(); line.Children.Add(new Outlined(j == 0 ? "Average" : "Peak", 15) { HorizontalAlignment = HorizontalAlignment.Left }); line.Children.Add(_rates[2 * i + j]); side.Children.Add(line);
-            }
-            _curves[i].Margin = new Thickness(0, 3, 0, 0); side.Children.Add(_curves[i]); rates.Children.Add(side);
-        }
-        var all = new StackPanel(); all.Children.Add(head); all.Children.Add(_earned); all.Children.Add(rates); all.Children.Add(grid);
+        var all = new StackPanel(); all.Children.Add(head); all.Children.Add(_earned); all.Children.Add(grid);
         _scale = new Viewbox { Child = new Border { Child = all, Width = 330, Padding = new Thickness(14, 9, 14, 9), CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(3), BorderBrush = Theme.Accent, Background = Theme.TileBack } };
         Body = _scale;
         PlaceBoost();
@@ -254,15 +225,13 @@ public sealed class BoostWindow : FloatingWindow
         bool show = Moving || (_settings.ShowBoost && (fresh || _settings.Demo));
         if (show)
         {
-            var run = fresh ? meter.Now(now) : Example; var live = fresh ? meter.Live(now) : ExampleLive; bool on = fresh ? meter.Running : true;
+            var run = fresh ? meter.Now(now) : Example; bool on = fresh ? meter.Running : true;
             _title.Text = on ? "BOOST" : "BOOST DONE"; _time.Text = BoostRun.Time(run.Seconds);
             _dot.Fill = !on ? Done : (int)(now * 2) % 2 == 0 ? Red : Dim;
             _earned.Text = run.Earned is { } e ? $"+{BoostRun.Short(e)} honey" : "Looking for honey";
             _second.Text = on ? "Honey now" : "End honey";
             _values[0].Text = BoostRun.Full(run.Start); _values[1].Text = BoostRun.Full(run.End);
-            _now[0].Text = BoostRun.Short(on ? live.Hps : run.AvgHoney); _now[1].Text = BoostRun.Short(on ? live.Pps : run.AvgPollen);
-            foreach (var (box, n) in _rates.Zip(new[] { run.AvgHoney, run.PeakHoney, run.AvgPollen, run.PeakPollen })) box.Text = n > 0 ? BoostRun.Short(n) : "-";
-            _curves[0].Show(live.Honey); _curves[1].Show(live.Pollen);
+            _values[2].Text = run.PeakHoney > 0 ? BoostRun.Full(run.PeakHoney) + "/sec" : "-"; _values[3].Text = run.AvgHoney > 0 ? BoostRun.Full(run.AvgHoney) + "/sec" : "-";
             _scale.Width = 330 * _settings.BoostSize / 100;
         }
         if (show != IsVisible) { if (show) Show(); else Hide(); }
@@ -270,6 +239,4 @@ public sealed class BoostWindow : FloatingWindow
 
     /// <summary>Opdigtede tal, så man kan se og flytte vinduet uden at booste.</summary>
     private static readonly BoostRun Example = new(DateTime.MinValue, 154, 175_333_611_296_337, 175_339_543_803_454, 0, 89_441_314, 57_257_082, 31_206_500);
-    private static readonly BoostLive ExampleLive = new(64_812_450, 41_300_200, Wave(0), Wave(1.4));
-    private static double[] Wave(double at) => [.. Enumerable.Range(0, 90).Select(i => 30 + 0.5 * i + 14 * Math.Sin(i / 6.0 + at) + 6 * Math.Sin(i / 2.3 + at))];
 }

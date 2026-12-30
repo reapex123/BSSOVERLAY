@@ -198,6 +198,9 @@ public sealed class TilesWindow : FloatingWindow
     private List<Tile> _shown = [];
     private string _layout = "";
 
+    /// <summary>Sekunder, til Gummy Star er klar igen. Pausen er 60 sekunder fra den starter (målt i en video fra spillet).</summary>
+    internal double? GummyWait { get; set; }
+
     /// <summary>De fliser, der er trukket ud af gruppen.</summary>
     internal IEnumerable<TileWindow> Loose => _loose.Values;
 
@@ -205,7 +208,7 @@ public sealed class TilesWindow : FloatingWindow
     {
         _settings = settings;
         Title = "BSS Boost Overlay tiles";
-        _tiles = Catalog.BuffsFor(Catalog.Blue).Where(b => b.Hive is not null).Concat(Catalog.BuffsFor(Catalog.Red)).Select(b => (new Tile(b.Id, b.Label), (BuffDef?)b, (CounterDef?)null))
+        _tiles = Catalog.BuffsFor(Catalog.Blue).Where(b => b.Hive is not null).Concat(Catalog.BuffsFor(Catalog.White).Where(b => b.Hive == Catalog.White)).Concat(Catalog.BuffsFor(Catalog.Red)).Select(b => (new Tile(b.Id, b.Label), (BuffDef?)b, (CounterDef?)null))
             .Concat(Catalog.Counters.Select(c => (new Tile(c.Id, c.Label), (BuffDef?)null, (CounterDef?)c))).ToList();
         _scale = new Viewbox { Child = _grid, HorizontalAlignment = HorizontalAlignment.Left };
         // Mens man flytter, trækker man i hele gruppen her og i en enkelt flise alle andre steder.
@@ -268,11 +271,12 @@ public sealed class TilesWindow : FloatingWindow
 
     public void Update(Snapshot snap)
     {
-        bool Mine((Tile Tile, BuffDef? Buff, CounterDef? Counter) t) => (t.Buff?.Hive ?? t.Counter?.Hive) is not { } hive || hive == _settings.Hive;
+        bool Mine((Tile Tile, BuffDef? Buff, CounterDef? Counter) t) => Catalog.Fits(t.Buff?.Hive ?? t.Counter?.Hive, _settings.Hive);
+        Tile.Back = _settings.TileBack / 100;
         foreach (var (tile, buff, counter) in _tiles.Where(Mine))
         {
             if (buff is not null) tile.ShowBuff(snap[buff], _settings.WarnPercent, buff.Duration > 0 && snap[buff].Timed, buff.Percent, buff.MaxStacks <= 1, buff.Times(snap[buff]));
-            else if (counter is not null) tile.ShowCounter(snap.Counters.TryGetValue(counter.Id, out var v), v, counter.Max);
+            else if (counter is not null) tile.ShowCounter(snap.Counters.TryGetValue(counter.Id, out var v), v, counter.Max, counter.Ready, counter.Ready ? GummyWait : null);
         }
         _shown = _tiles.Where(Mine).Select(t => t.Tile)
             .Where(t => !_settings.Hidden.Contains(t.Id) && (t.IsOn || Moving || !_settings.HideInactive)).ToList();
@@ -335,7 +339,31 @@ public sealed class SmileyWindow : FloatingWindow
     }
 }
 
-/// <summary>Blå hive: siger til på skærmen, når Pop Star eller Coconut Combo er lige ved at komme.</summary>
+/// <summary>
+/// Ser, hvornår X-Flame går af: tælleren var næsten fyldt og er så begyndt forfra eller blevet bleg, fordi den er på pause.
+/// Flammerne er der kun i få sekunder, så det skal ses med det samme.
+/// </summary>
+public sealed class XFlame
+{
+    /// <summary>Så længe varer flammerne ca. (4 sekunder, og længere med Flame Fuel).</summary>
+    public const double Lasts = 5;
+    private int _high; private double _highAt = double.NegativeInfinity, _lowSince = double.NaN;
+    public double Fired { get; private set; } = double.NegativeInfinity;
+    public bool Now(double now) => now - Fired < Lasts;
+
+    /// <param name="gone">Er cirklen blevet bleg lige nu? Tallet selv huskes lidt længere, så det kan ikke bruges til at se det.</param>
+    public void Update(int? count, bool gone, double now)
+    {
+        if (count >= 20 && !gone) { _high = count.Value; _highAt = now; _lowSince = double.NaN; return; }
+        // En enkelt fejllæsning er ikke nok, og er den været væk længe, er det noget andet, der dækker.
+        if (_high == 0 || now - _highAt > 2.5) { _high = 0; _lowSince = double.NaN; return; }
+        if (count is > 6 && !gone) { _lowSince = double.NaN; return; }
+        if (double.IsNaN(_lowSince)) _lowSince = now;
+        if (now - _lowSince >= 0.1) { Fired = now; _high = 0; _lowSince = double.NaN; }
+    }
+}
+
+/// <summary>De store beskeder på skærmen. Rød: lav Dark Flames ved X-Flame. Blå og hvid: Pop Star eller Gummy Star og Coconut Combo er lige ved at komme.</summary>
 public sealed class SignalWindow : FloatingWindow
 {
     private const double RowHeight = 58;
@@ -344,6 +372,8 @@ public sealed class SignalWindow : FloatingWindow
         private readonly Outlined _count = new("", 25, FontWeights.Black) { MinWidth = 72, Margin = new Thickness(0, 5, 0, 0) };
         private readonly string _max;
         public readonly Border Pill;
+        /// <summary>Står i stedet for tallet, når tælleren er fuld og ikke har noget tal i spillet.</summary>
+        public string? Full { get; init; }
         private double _since = double.NaN, _until = double.NegativeInfinity;
 
         public Row(FrameworkElement icon, string text, Color back, int max)
@@ -362,7 +392,7 @@ public sealed class SignalWindow : FloatingWindow
             if (!allowed) { _since = double.NaN; _until = double.NegativeInfinity; }
             else if (count >= at) { if (double.IsNaN(_since)) _since = now; if (now - _since >= 0.09) _until = now + 0.6; }
             else _since = double.NaN;
-            if (count >= at && allowed) _count.Text = Tile.Number(count) + _max; else if (always && now >= _until) _count.Text = at + _max;
+            if (count >= at && allowed) _count.Text = Full is { } word && "/" + count == _max ? word : Tile.Number(count) + _max; else if (always && now >= _until) _count.Text = Full ?? at + _max;
             bool show = always || now < _until;
             Pill.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             Pill.BorderBrush = (int)(now * 4) % 2 == 0 ? Brushes.White : Tile.Frozen(0x4F, 0xE3, 0xFF);
@@ -371,17 +401,22 @@ public sealed class SignalWindow : FloatingWindow
     }
 
     private readonly Settings _settings;
-    private readonly Row _pop, _coconut;
+    private readonly Row _pop, _gummy, _coconut, _dark; private readonly XFlame _flame = new();
     private readonly Viewbox _scale;
-    private double _testUntil = double.NegativeInfinity;
+    private double _testUntil = double.NegativeInfinity, _litAt = double.NaN;
+    internal const double ReadyStays = 6;
 
     public SignalWindow(Settings settings)
     {
         _settings = settings; Title = "BSS Boost Overlay incoming";
         var star = new Border { Width = 40, Height = 40, Background = Tile.IconBrush("pop") }; RenderOptions.SetBitmapScalingMode(star, BitmapScalingMode.HighQuality);
         _pop = new Row(star, "POP STAR INCOMING", Color.FromArgb(240, 0x0B, 0x1E, 0x46), 30);
+        var gummy = new Border { Width = 40, Height = 40, Background = Tile.IconBrush("gummy") }; RenderOptions.SetBitmapScalingMode(gummy, BitmapScalingMode.HighQuality);
+        _gummy = new Row(gummy, "GUMMY STAR INCOMING", Color.FromArgb(240, 0x4C, 0x16, 0x5E), 75) { Full = "READY" };
+        var flame = new Border { Width = 40, Height = 40, Background = Tile.IconBrush("xflame") }; RenderOptions.SetBitmapScalingMode(flame, BitmapScalingMode.HighQuality);
+        _dark = new Row(flame, "MAKE DARK FLAMES", Color.FromArgb(240, 0x3A, 0x12, 0x5C), 25) { Full = "NOW" };
         _coconut = new Row(ItemPicture.Of("Coconut", 40), "COCONUT INCOMING", Color.FromArgb(240, 0x2B, 0x1A, 0x10), 40);
-        Body = _scale = new Viewbox { Child = new StackPanel { Children = { _pop.Pill, _coconut.Pill } } };
+        Body = _scale = new Viewbox { Child = new StackPanel { Children = { _dark.Pill, _pop.Pill, _gummy.Pill, _coconut.Pill } } };
         SizeChanged += (_, _) => { if (_settings.SignalLeft is null) Center(); };
         Center();
     }
@@ -394,17 +429,23 @@ public sealed class SignalWindow : FloatingWindow
     /// <summary>Viser begge et øjeblik, så man kan se, hvordan de ser ud.</summary>
     public void Test(double now) => _testUntil = now + 4;
 
-    public void Update(Snapshot snap, double now)
+    public void Update(Snapshot snap, double now, bool? gone = null)
     {
-        bool all = _settings.Blue && (Moving || now < _testUntil), on = _settings.Blue && _settings.ShowIncoming;
-        bool pop = _pop.Update(snap.Counters.GetValueOrDefault("pop"), _settings.VoiceIncomingAt, on && _settings.SignalPop && !snap[Catalog.PopStar].Active, now, all);
+        bool red = !_settings.Blue && !_settings.White; int? x = snap.Counters.GetValueOrDefault("xflame"); _flame.Update(red ? x : null, gone ?? x is null, now);
+        // Først tallet, mens den er på vej, og så NOW, lige når flammerne er der.
+        bool dark = _dark.Update(_flame.Now(now) ? 25 : x, _settings.DarkAt, red && _settings is { ShowIncoming: true, SignalDark: true }, now, red && (Moving || now < _testUntil));
+        bool mine = _settings.Blue || _settings.White, all = mine && (Moving || now < _testUntil), on = mine && _settings.ShowIncoming;
+        bool pop = _pop.Update(snap.Counters.GetValueOrDefault("pop"), _settings.IncomingAt, on && _settings.Blue && _settings.SignalPop && !snap[Catalog.PopStar].Active, now, all && _settings.Blue);
+        // Den lyser, til man bruger den, så beskeden står der kun de første sekunder. Den kommer igen efter næste stjerne.
+        bool lit = snap.Counters.GetValueOrDefault("gummy") >= _settings.IncomingAt; if (snap[Catalog.GummyStar].Active) _litAt = double.NaN; else if (lit && double.IsNaN(_litAt)) _litAt = now;
+        pop |= _gummy.Update(snap.Counters.GetValueOrDefault("gummy"), _settings.IncomingAt, on && _settings.White && _settings.SignalGummy && !snap[Catalog.GummyStar].Active && now - _litAt < ReadyStays, now, all && _settings.White);
         bool coconut = _coconut.Update(snap.Counters.GetValueOrDefault("coconut"), _settings.VoiceCoconutAt, on && _settings.SignalCoconut, now, all);
-        _scale.Height = Math.Max(1, (pop ? 1 : 0) + (coconut ? 1 : 0)) * RowHeight * _settings.SignalSize / 100;
-        if ((pop || coconut) != IsVisible) { if (pop || coconut) Show(); else Hide(); }
+        _scale.Height = Math.Max(1, (pop ? 1 : 0) + (coconut ? 1 : 0) + (dark ? 1 : 0)) * RowHeight * _settings.SignalSize / 100;
+        if ((pop || coconut || dark) != IsVisible) { if (pop || coconut || dark) Show(); else Hide(); }
     }
 }
 
-public enum Lens { Honey, Pollen, StarSaw, Coconut, Stinger, FieldBoost, PopStar }
+public enum Lens { Honey, Pollen, StarSaw, Coconut, Stinger, FieldBoost, PopStar, GummyStar, Smoothie, Purple }
 
 /// <summary>En lup: et af spillets egne felter, vist større. Der er et vindue til hvert felt, så de kan flyttes hver for sig.</summary>
 public sealed class RateWindow : FloatingWindow
@@ -428,13 +469,13 @@ public sealed class RateWindow : FloatingWindow
     public RateWindow(Settings settings, Lens lens)
     {
         _settings = settings; _lens = lens;
-        _name = lens switch { Lens.Honey => "Honey", Lens.Pollen => "Pollen", Lens.StarSaw => "Star Saw", Lens.Coconut => "Coconut Combo", Lens.Stinger => "Stinger", Lens.PopStar => "Pop Star", _ => "Field Boost" };
+        _name = lens switch { Lens.Honey => "Honey", Lens.Pollen => "Pollen", Lens.StarSaw => "Star Saw", Lens.Coconut => "Coconut Combo", Lens.Stinger => "Stinger", Lens.PopStar => "Pop Star", Lens.GummyStar => "Gummy Star", Lens.Smoothie => "Super Smoothie", Lens.Purple => "Purple Potion", _ => "Field Boost" };
         Title = "BSS Boost Overlay " + _name.ToLowerInvariant();
         RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
         UseLayoutRounding = true;
         _note.TextWrapping = TextWrapping.Wrap; _note.TextAlignment = TextAlignment.Center;
         var grid = new Grid();
-        if (lens is Lens.StarSaw or Lens.PopStar)
+        if (lens is Lens.StarSaw or Lens.PopStar or Lens.GummyStar)
         {
             // Ringen ligger bag cirklen og stikker ud hele vejen rundt. Tiden står øverst, så spillets eget tal stadig kan ses.
             _sawRing = new IconCard.Ring { Hollow = true, Width = 164, Height = 164, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
@@ -446,7 +487,7 @@ public sealed class RateWindow : FloatingWindow
         else grid.Children.Add(_image);
         grid.Children.Add(_note);
         // De to tællere er rene cirkler uden ramme og bund. Honning og pollen er felter med rund kant.
-        if (IsIcon) Body = new Viewbox { Child = _card = new IconCard(lens == Lens.Stinger) };
+        if (IsIcon) Body = new Viewbox { Child = _card = new IconCard(lens) };
         else Body = IsCounter ? grid : new Border { Child = grid, Background = Theme.TileBack, BorderBrush = Theme.Accent, BorderThickness = new Thickness(Edge), CornerRadius = new CornerRadius(Round) };
         PlaceRate();
     }
@@ -454,14 +495,15 @@ public sealed class RateWindow : FloatingWindow
     public Lens Lens => _lens;
     /// <summary>Til måling: hvor gammelt er billedet, når det bliver vist?</summary>
     internal double DelaySum; internal int DelayCount;
-    private bool IsCounter => _lens is Lens.StarSaw or Lens.Coconut or Lens.PopStar;
+    private bool IsCounter => _lens is Lens.StarSaw or Lens.Coconut or Lens.PopStar or Lens.GummyStar;
     /// <summary>Et ikon fra buff-rækken. Vinduet er der kun, mens buffen er der.</summary>
-    private bool IsIcon => _lens is Lens.Stinger or Lens.FieldBoost;
-    private bool On => _lens switch { Lens.Honey => _settings.RateHoney, Lens.Pollen => _settings.RatePollen, Lens.StarSaw => !_settings.Blue && _settings.ShowStarSaw, Lens.PopStar => _settings.Blue && _settings.ShowPop, Lens.Coconut => _settings.ShowCoconut, Lens.Stinger => _settings.ShowStinger, _ => _settings.ShowFieldBoost };
+    private bool IsIcon => IsRowIcon(_lens);
+    internal static bool IsRowIcon(Lens lens) => lens is Lens.Stinger or Lens.FieldBoost or Lens.Smoothie or Lens.Purple;
+    private bool On => _lens switch { Lens.Honey => _settings.RateHoney, Lens.Pollen => _settings.RatePollen, Lens.StarSaw => !_settings.Blue && _settings.ShowStarSaw, Lens.PopStar => _settings.Blue && _settings.ShowPop, Lens.GummyStar => _settings.White && _settings.ShowGummy, Lens.Coconut => _settings.ShowCoconut, Lens.Stinger => _settings.ShowStinger, Lens.Smoothie => _settings.ShowSmoothie, Lens.Purple => _settings.ShowPurple, _ => _settings.ShowFieldBoost };
 
     private (double W, double H) Size0()
     {
-        double zoom = (_lens switch { Lens.StarSaw => _settings.StarSawZoom, Lens.PopStar => _settings.PopZoom, Lens.Coconut => _settings.CoconutZoom, Lens.Stinger => _settings.StingerZoom, Lens.FieldBoost => _settings.FieldBoostZoom, _ => _settings.RateZoom }) / 100.0;
+        double zoom = (_lens switch { Lens.StarSaw => _settings.StarSawZoom, Lens.PopStar => _settings.PopZoom, Lens.GummyStar => _settings.GummyZoom, Lens.Coconut => _settings.CoconutZoom, Lens.Stinger => _settings.StingerZoom, Lens.FieldBoost => _settings.FieldBoostZoom, Lens.Smoothie => _settings.SmoothieZoom, Lens.Purple => _settings.PurpleZoom, _ => _settings.RateZoom }) / 100.0;
         return IsIcon ? (RowIcon.Size * zoom * 1.2, RowIcon.Size * zoom * 1.2 * IconCard.High / IconCard.Wide) : IsCounter ? (CounterRow.LensWidth * zoom, CounterRow.LensHeight * zoom) : (_settings.RateWidth * zoom, _settings.RateHeight * zoom);
     }
 
@@ -472,18 +514,21 @@ public sealed class RateWindow : FloatingWindow
         var (firstLeft, firstTop, firstZoom) = _settings.FirstLens;
         var (left0, top0) = _lens switch
         {
-            Lens.PopStar => (_settings.PopLeft ?? _settings.StarSawLeft, _settings.PopTop ?? _settings.StarSawTop),
+            Lens.PopStar => (_settings.PopLeft ?? _settings.StarSawLeft, _settings.PopTop ?? _settings.StarSawTop), Lens.GummyStar => (_settings.GummyLeft, _settings.GummyTop),
             Lens.Honey => (_settings.RateLeft, _settings.RateTop), Lens.Pollen => (_settings.PollenLeft, _settings.PollenTop),
             Lens.StarSaw => (_settings.StarSawLeft, _settings.StarSawTop), Lens.Coconut => (_settings.CoconutLeft, _settings.CoconutTop),
-            Lens.Stinger => (_settings.StingerLeft, _settings.StingerTop), _ => (_settings.FieldBoostLeft, _settings.FieldBoostTop)
+            Lens.Stinger => (_settings.StingerLeft, _settings.StingerTop), Lens.Smoothie => (_settings.SmoothieLeft, _settings.SmoothieTop), Lens.Purple => (_settings.PurpleLeft, _settings.PurpleTop), _ => (_settings.FieldBoostLeft, _settings.FieldBoostTop)
         };
-        double left = _lens switch { Lens.Coconut => 38 + CounterRow.LensWidth * firstZoom / 100.0, Lens.FieldBoost => 42 + 1.2 * RowIcon.Size * _settings.StingerZoom / 100.0, _ => 24 };
+        // De to drikke står til højre for Field Boost.
+        double Card(int percent) => 1.2 * RowIcon.Size * percent / 100.0 + 18;
+        double after = _lens == Lens.Smoothie ? Card(_settings.FieldBoostZoom) : _lens == Lens.Purple ? Card(_settings.FieldBoostZoom) + Card(_settings.SmoothieZoom) : 0;
+        double left = _lens switch { Lens.Coconut => 38 + CounterRow.LensWidth * firstZoom / 100.0, Lens.GummyStar => 52 + CounterRow.LensWidth * (firstZoom + _settings.CoconutZoom) / 100.0, Lens.FieldBoost or Lens.Smoothie or Lens.Purple => 24 + Card(_settings.StingerZoom) + after, _ => 24 };
         // Har man selv flyttet de to runde tællere, hører Stinger og Field Boost til på hver sin side af dem.
         if (IsIcon && _settings is { CoconutLeft: { } cx, CoconutTop: { } cy } && firstLeft is { } sx && firstTop is { } sy)
         {
             bool first = cx <= sx, stinger = _lens == Lens.Stinger; var (w, h) = Size0();
             var (lx, ly, lz) = first ? (cx, cy, _settings.CoconutZoom) : (sx, sy, firstZoom); var (rx, ry, rz) = first ? (sx, sy, firstZoom) : (cx, cy, _settings.CoconutZoom);
-            Place(left0, top0, stinger ? lx - w - 12 : rx + CounterRow.LensWidth * rz / 100.0 + 12, stinger ? ly + CounterRow.LensHeight * lz / 100.0 - h : ry + CounterRow.LensHeight * rz / 100.0 - h);
+            Place(left0, top0, stinger ? lx - w - 12 : rx + CounterRow.LensWidth * rz / 100.0 + 12 + after, stinger ? ly + CounterRow.LensHeight * lz / 100.0 - h : ry + CounterRow.LensHeight * rz / 100.0 - h);
             return;
         }
         Place(left0, top0, left, top + step * (_lens == Lens.Honey ? 0 : _lens == Lens.Pollen ? 1 : 2) + (IsIcon ? CounterRow.LensHeight * Math.Max(firstZoom, _settings.CoconutZoom) / 100.0 + 14 : 0));
@@ -497,17 +542,23 @@ public sealed class RateWindow : FloatingWindow
             case Lens.Pollen: _settings.PollenLeft = left; _settings.PollenTop = top; break;
             case Lens.StarSaw: _settings.StarSawLeft = left; _settings.StarSawTop = top; break;
             case Lens.PopStar: _settings.PopLeft = left; _settings.PopTop = top; break;
+            case Lens.GummyStar: _settings.GummyLeft = left; _settings.GummyTop = top; break;
             case Lens.Coconut: _settings.CoconutLeft = left; _settings.CoconutTop = top; break;
             case Lens.Stinger: _settings.StingerLeft = left; _settings.StingerTop = top; break;
+            case Lens.Smoothie: _settings.SmoothieLeft = left; _settings.SmoothieTop = top; break;
+            case Lens.Purple: _settings.PurpleLeft = left; _settings.PurpleTop = top; break;
             default: _settings.FieldBoostLeft = left; _settings.FieldBoostTop = top; break;
         }
     }
 
-    /// <summary>Stinger og field boost. Mens man flytter ting, vises et eksempel, så man kan se, hvor stort det er.</summary>
+    /// <summary>Hvilket ikon hører til, og hvor længe varer det?</summary>
+    internal static (string Kind, double Full) Buff(Lens lens) => lens switch { Lens.Stinger => (RowIcons.Stinger, 30), Lens.Smoothie => (RowIcons.Smoothie, 1200), Lens.Purple => (RowIcons.Purple, 900), _ => (RowIcons.Boost, 900) };
+
+    /// <summary>Stinger, field boost og de to drikke. Mens man flytter ting, vises et eksempel, så man kan se, hvor stort det er.</summary>
     internal void RenderIcon(IconNow? n, double now, bool roblox)
     {
         if (n is not null && (now - n.Time > 1.2 || n.Left(now) <= 0)) n = null;
-        if (n is null && Moving) { double full = _lens == Lens.Stinger ? 30 : 900; n = new IconNow(_name, RowIcons.All(_lens == Lens.Stinger ? RowIcons.Stinger : RowIcons.Boost)[0], full * 0.7, full, null, true, now); }
+        if (n is null && Moving) { var (kind, full) = Buff(_lens); n = new IconNow(_name, RowIcons.All(kind)[0], full * 0.7, full, null, true, now); }
         bool show = On && n is not null && (Moving || (_settings.ShowOverlay && _settings.ShowRate && roblox));
         if (show)
         {
@@ -518,10 +569,10 @@ public sealed class RateWindow : FloatingWindow
         if (show != IsVisible) { if (show) Show(); else Hide(); }
     }
 
-    /// <summary>Ringen om Star Saw eller Pop Star: hvor længe varer den endnu? null, når den ikke er i gang.</summary>
+    /// <summary>Ringen om Star Saw, Pop Star eller Gummy Star: hvor længe varer den endnu? null, når den ikke er i gang.</summary>
     internal void RenderSaw(double? left, double now)
     {
-        double all = _lens == Lens.PopStar ? Catalog.PopStar.Duration : SawTimer.Duration;
+        double all = _lens is Lens.PopStar or Lens.GummyStar ? Catalog.PopStar.Duration : SawTimer.Duration; // de to stjerner varer lige længe
         bool on = left is > 0;
         foreach (var v in _saw) { var want = on ? Visibility.Visible : Visibility.Collapsed; if (v.Visibility != want) v.Visibility = want; if (v.Width != _image.Width) v.Width = _image.Width; if (v.Height != _image.Height) v.Height = _image.Height; }
         if (!on) return;
@@ -618,15 +669,13 @@ public static class SmileyRule
     private static (BuffDef Buff, int Need)[] Needs(Settings s) =>
         new[] { (Catalog.Inspire, s.SmileyInspire), (Catalog.Precision, s.Blue ? 0 : s.SmileyPrecision), (Catalog.Focus, s.SmileyFocus), (Catalog.BlueBoost, s.Blue ? s.SmileyBlueBoost : 0) }.Where(n => n.Item2 > 0).ToArray();
 
-    private static bool WaitsForPop(Settings s) => s.Blue && s.SmileyPopStar;
-
     public static bool IsNow(Snapshot snap, Settings s)
     {
-        if (WaitsForPop(s) && !snap[Catalog.PopStar].Active) return false;
+        if (s.WaitsFor is { } star0 && !snap[star0].Active) return false;
         if (s.SmileyAuto) return PollenBoost.Total(PollenBoost.Parts(snap)) >= s.SmileyBoost - 0.001;
         var needs = Needs(s);
-        bool star = s.SmileyScorch == 0 || (snap.Counters.TryGetValue(Catalog.StarCount(s.Hive), out var n0) && n0 >= s.SmileyScorch);
-        return star && (needs.Length > 0 || s.SmileyScorch > 0 || WaitsForPop(s)) && needs.All(n => snap[n.Buff] is { Active: true } b && b.Seconds > 0.1 && (b.Stacks ?? 0) >= n.Need);
+        bool star = s.StarNeed == 0 || (snap.Counters.TryGetValue(Catalog.StarCount(s.Hive), out var n0) && n0 >= s.StarNeed);
+        return star && (needs.Length > 0 || s.StarNeed > 0 || s.WaitsFor is not null) && needs.All(n => snap[n.Buff] is { Active: true } b && b.Seconds > 0.1 && (b.Stacks ?? 0) >= n.Need);
     }
 
     /// <summary>Er boostet på vej op? Så ledes der allerede efter en Smiley, og signalet kommer i samme øjeblik, det er stort nok.</summary>
@@ -636,17 +685,17 @@ public static class SmileyRule
     public static double? SecondsLeft(Snapshot snap, Settings s)
     {
         double? left = s.SmileyAuto ? PollenBoost.SecondsAbove(PollenBoost.Parts(snap), s.SmileyBoost) : Needs(s).Select(n => (double?)snap[n.Buff].Seconds).Min();
-        return WaitsForPop(s) && snap[Catalog.PopStar] is { Active: true, Timed: true } pop ? Math.Min(left ?? pop.Seconds, pop.Seconds) : left;
+        return s.WaitsFor is { } star0 && snap[star0] is { Active: true, Timed: true } pop ? Math.Min(left ?? pop.Seconds, pop.Seconds) : left;
     }
 
     /// <summary>Reglen skrevet som en sætning til menuen.</summary>
     public static string Describe(Settings s)
     {
-        string field = (WaitsForPop(s) ? ", Pop Star is active" : "") + (s.SmileyOnField ? " and a Smiley is on the field" : "");
+        string field = (s.WaitsFor is null ? "" : s.White ? ", Gummy Star is active" : ", Pop Star is active") + (s.SmileyOnField ? " and a Smiley is on the field" : "");
         if (s.SmileyAuto) return $"Lights up when your pollen boost reaches x{s.SmileyBoost}{field}.";
         var parts = Needs(s).Select(n => $"{n.Buff.Label} x{n.Need}").ToList();
-        if (s.SmileyScorch > 0) parts.Add($"{(s.Blue ? "Pop" : "Scorch")} count {s.SmileyScorch}");
-        if (parts.Count == 0 && WaitsForPop(s)) return "Lights up when Pop Star is active" + (s.SmileyOnField ? " and a Smiley is on the field." : ".");
+        if (s.StarNeed > 0) parts.Add($"{(s.Blue ? "Pop" : s.White ? "Gummy" : "Scorch")} count {s.StarNeed}");
+        if (parts.Count == 0 && s.WaitsFor is not null) return $"Lights up when {(s.White ? "Gummy" : "Pop")} Star is active" + (s.SmileyOnField ? " and a Smiley is on the field." : ".");
         return parts.Count == 0 ? "Pick at least one buff, or the signal never lights up." : "Lights up at: " + string.Join(" + ", parts) + field;
     }
 }
@@ -660,6 +709,8 @@ public sealed class Overlay
     private readonly SmileyWindow _smiley;
     private readonly SignalWindow _signal;
     private readonly BoostWindow _boost;
+    private readonly StingerMacroWindow _stingerSign;
+    private readonly TimerWindow _timers;
     private readonly LootWindow _wax, _macro;
     private readonly RateWindow[] _lenses;
     private readonly Announcer _announcer;
@@ -669,7 +720,7 @@ public sealed class Overlay
     public Overlay(Settings settings, BuffReader reader)
     {
         _settings = settings; _reader = reader;
-        _tiles = new TilesWindow(settings); _smiley = new SmileyWindow(settings); _signal = new SignalWindow(settings); _boost = new BoostWindow(settings); _wax = new LootWindow(settings, false); _macro = new LootWindow(settings, true); _lenses = Enum.GetValues<Lens>().Select(l => new RateWindow(settings, l)).ToArray();
+        _tiles = new TilesWindow(settings); _smiley = new SmileyWindow(settings); _signal = new SignalWindow(settings); _boost = new BoostWindow(settings); _stingerSign = new StingerMacroWindow(settings); _timers = new TimerWindow(settings); _wax = new LootWindow(settings, false); _macro = new LootWindow(settings, true); _lenses = Enum.GetValues<Lens>().Select(l => new RateWindow(settings, l)).ToArray();
         Speaker = new Speaker(settings); _announcer = new Announcer(settings, Speaker.Say);
         var tick = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
         // Lupperne følger med hver gang. Fliserne skifter højst ti gange i sekundet, for at tegne dem koster mest.
@@ -685,11 +736,14 @@ public sealed class Overlay
         reader.CountersRead += () =>
         {
             if (System.Threading.Interlocked.Exchange(ref waiting, 1) == 0)
-                dispatcher.BeginInvoke(DispatcherPriority.Render, () => { waiting = 0; foreach (var l in _lenses) if (l.Lens is Lens.StarSaw or Lens.Coconut or Lens.PopStar) Show(l); });
+                dispatcher.BeginInvoke(DispatcherPriority.Render, () => { waiting = 0; foreach (var l in _lenses) if (l.Lens is Lens.StarSaw or Lens.Coconut or Lens.PopStar or Lens.GummyStar) Show(l); });
         };
     }
 
     public Speaker Speaker { get; }
+
+    /// <summary>Trykker på Stinger-slottet med faste mellemrum, når brugeren har tændt den. I test kan den aldrig trykke.</summary>
+    public StingerMacro AutoStinger { get; } = Settings.TestMode ? new StingerMacro(() => false, _ => { }) : new StingerMacro();
 
     /// <summary>De boosts, der er målt.</summary>
     public BoostLog Boosts { get; } = new();
@@ -708,7 +762,7 @@ public sealed class Overlay
 
     public bool Moving { set { foreach (var w in Floating) w.Moving = value; Refresh(); } }
 
-    private FloatingWindow[] Floating => [_tiles, .. _tiles.Loose, _smiley, _signal, _boost, _wax, _macro, .. _lenses];
+    private FloatingWindow[] Floating => [_tiles, .. _tiles.Loose, _smiley, _signal, _boost, _stingerSign, _timers, _wax, _macro, .. _lenses];
     internal IEnumerable<Window> Windows => Floating;
 
     public Snapshot Current() => _settings.Demo ? Demo(_clock.Elapsed.TotalSeconds, _settings.Hive) : _reader.Current();
@@ -723,28 +777,30 @@ public sealed class Overlay
         _settings.SignalLeft = _settings.SignalTop = null;
         _settings.TilePlaces.Clear();
         _settings.TilesLeft = _settings.TilesTop = _settings.BannerLeft = _settings.BannerTop = _settings.RateLeft = _settings.RateTop = _settings.PollenLeft = _settings.PollenTop =
-            _settings.PopLeft = _settings.PopTop = _settings.StarSawLeft = _settings.StarSawTop = _settings.CoconutLeft = _settings.CoconutTop =
-            _settings.WaxLeft = _settings.WaxTop = _settings.MacroLeft = _settings.MacroTop = _settings.BoostLeft = _settings.BoostTop = _settings.StingerLeft = _settings.StingerTop = _settings.FieldBoostLeft = _settings.FieldBoostTop = null;
+            _settings.GummyLeft = _settings.GummyTop = _settings.PopLeft = _settings.PopTop = _settings.StarSawLeft = _settings.StarSawTop = _settings.CoconutLeft = _settings.CoconutTop =
+            _settings.WaxLeft = _settings.WaxTop = _settings.MacroLeft = _settings.MacroTop = _settings.BoostLeft = _settings.BoostTop = _settings.AutoStingerLeft = _settings.AutoStingerTop = _settings.TimerLeft = _settings.TimerTop = _settings.StingerLeft = _settings.StingerTop = _settings.FieldBoostLeft = _settings.FieldBoostTop = _settings.SmoothieLeft = _settings.SmoothieTop = _settings.PurpleLeft = _settings.PurpleTop = null;
         PlaceAll();
     }
 
     /// <summary>Flytter alle vinduer derhen, hvor indstillingerne siger. Bruges også, når der skiftes profil.</summary>
-    public void PlaceAll() { _tiles.PlaceTiles(); _smiley.Center(); _signal.Center(); _boost.PlaceBoost(); _wax.PlaceLoot(); _macro.PlaceLoot(); foreach (var l in _lenses) l.PlaceRate(); }
+    public void PlaceAll() { _tiles.PlaceTiles(); _smiley.Center(); _signal.Center(); _boost.PlaceBoost(); _stingerSign.PlaceSign(); _timers.PlaceTimers(); _wax.PlaceLoot(); _macro.PlaceLoot(); foreach (var l in _lenses) l.PlaceRate(); }
 
     public void Refresh()
     {
         double now = _clock.Elapsed.TotalSeconds;
         _reader.Hive = _settings.Hive;
-        var snap = Current(); _popStar = snap[Catalog.PopStar]; _popEnd = now + _popStar.Seconds;
+        var snap = Current(); _popStar = snap[Catalog.StarOf(_settings.Hive)]; _popEnd = now + _popStar.Seconds;
+        if (_settings.White && _popStar is { Active: true, Timed: true }) _gummyBack = _popEnd + 60 - Catalog.GummyStar.Duration;
+        _tiles.GummyWait = _settings.White && _gummyBack > now ? _gummyBack - now : null;
         _tiles.Update(snap);
         _reader.WatchField = _settings.SmileyOnField && !_settings.Demo && (WatchField || (_settings.ShowSmiley && SmileyRule.IsNear(snap, _settings)));
-        _smiley.Update(snap, now, _settings.Demo || _reader.SmileyOnField); _signal.Update(snap, now); _boost.Update(_reader.Meter, _reader.Now); _wax.Update(_reader.Loot, _reader.RobloxFound); _macro.Update(_reader.Resources, _reader.RobloxFound); OwnWindows(); // straks, så signalets egen Smiley aldrig bliver læst som en på fieldet
+        _smiley.Update(snap, now, _settings.Demo || _reader.SmileyOnField); _signal.Update(snap, now, _settings.Demo ? null : _reader.XFlameGone); _boost.Update(_reader.Meter, _reader.Now); _stingerSign.Update(AutoStinger); _timers.Update(_reader.Timers, _reader.RobloxFound); _wax.Update(_reader.Loot, _reader.RobloxFound); _macro.Update(_reader.Resources, _reader.RobloxFound); OwnWindows(); // straks, så signalets egen Smiley aldrig bliver læst som en på fieldet
         var spec = new ZoomSpec(_settings.RateWidth, _settings.RateHeight, _settings.RateMoveX, _settings.RateMoveY);
         if (_reader.Zoom != spec) _reader.Zoom = spec;
-        _reader.WatchCounters = _settings is { ShowOverlay: true, ShowRate: true } && ((_settings.Blue ? _settings.ShowPop : _settings.ShowStarSaw) || _settings.ShowCoconut);
-        _reader.WatchIcons = _settings is { ShowOverlay: true, ShowRate: true } && (_settings.ShowStinger || _settings.ShowFieldBoost);
+        _reader.WatchCounters = _settings is { ShowOverlay: true, ShowRate: true } && ((_settings.Blue ? _settings.ShowPop : _settings.ShowStarSaw) || _settings.ShowCoconut || (_settings.White && _settings.ShowGummy));
+        _reader.WatchIcons = _settings is { ShowOverlay: true, ShowRate: true } && (_settings.ShowStinger || _settings.ShowFieldBoost || _settings.ShowSmoothie || _settings.ShowPurple); _reader.WatchDrinks = _settings.ShowSmoothie || _settings.ShowPurple;
         if (!_settings.BoostFields.SetEquals(_reader.BoostFields)) _reader.BoostFields = _settings.BoostFields.ToArray();
-        _reader.WatchLoot = _settings.TrackWax; _reader.WatchMacro = _settings.TrackMacro;
+        _reader.WatchLoot = _settings.TrackWax; _reader.WatchMacro = _settings.TrackMacro; _reader.WatchTimers = _settings.ShowTimers;
         RefreshLenses();
         _announcer.Update(snap, now);
         OwnWindows();
@@ -754,23 +810,24 @@ public sealed class Overlay
     private void OwnWindows() => _reader.SetOwnWindows(Floating.Select(w => w.ScreenArea()).OfType<D.Rectangle>().ToArray());
 
     /// <summary>Som den blev læst sidst, så ringen ikke skal læse alle buffs igen, hver gang den tegnes.</summary>
-    private BuffState _popStar = BuffState.Off; private double _popEnd;
+    private BuffState _popStar = BuffState.Off; private double _popEnd, _gummyBack = double.NegativeInfinity;
 
     private void RefreshLenses() { foreach (var l in _lenses) Show(l); }
 
     private void Show(RateWindow l)
     {
         double now = _reader.Now;
-        if (l.Lens is Lens.Stinger or Lens.FieldBoost) l.RenderIcon(_settings.Demo ? DemoIcon(l.Lens, _clock.Elapsed.TotalSeconds, now) : l.Lens == Lens.Stinger ? _reader.Stinger : _reader.FieldBoost, now, _settings.Demo || _reader.RobloxFound);
-        else l.Render(l.Lens switch { Lens.Honey => _reader.Honey, Lens.Pollen => _reader.Pollen, Lens.StarSaw => _reader.StarSaw, Lens.PopStar => _reader.Pop, _ => _reader.Coconut }, now, _reader.RobloxFound);
+        if (RateWindow.IsRowIcon(l.Lens)) l.RenderIcon(_settings.Demo ? DemoIcon(l.Lens, _clock.Elapsed.TotalSeconds, now) : l.Lens switch { Lens.Stinger => _reader.Stinger, Lens.Smoothie => _reader.Smoothie, Lens.Purple => _reader.Purple, _ => _reader.FieldBoost }, now, _settings.Demo || _reader.RobloxFound);
+        else l.Render(l.Lens switch { Lens.Honey => _reader.Honey, Lens.Pollen => _reader.Pollen, Lens.StarSaw => _reader.StarSaw, Lens.PopStar => _reader.Pop, Lens.GummyStar => _reader.Gummy, _ => _reader.Coconut }, now, _reader.RobloxFound);
         if (l.Lens == Lens.StarSaw) l.RenderSaw(_settings.Demo ? 30 - _clock.Elapsed.TotalSeconds % 36 : _reader.SawEnd - now, now);
-        if (l.Lens == Lens.PopStar) l.RenderSaw(_popStar is { Active: true, Timed: true } ? _popEnd - _clock.Elapsed.TotalSeconds : null, now);
+        if (l.Lens is Lens.PopStar or Lens.GummyStar) l.RenderSaw(_popStar is { Active: true, Timed: true } ? _popEnd - _clock.Elapsed.TotalSeconds : null, now);
     }
 
     /// <summary>I demoen kommer Stinger igen og igen, og boostet skifter field.</summary>
     private IconNow? DemoIcon(Lens lens, double t, double now)
     {
         if (lens == Lens.Stinger) { double s = 30 - t % 33; return s > 0 ? new IconNow("Stinger", RowIcons.All(RowIcons.Stinger)[0], s, 30, null, true, now) : null; }
+        if (lens is Lens.Smoothie or Lens.Purple) { var (kind, full) = RateWindow.Buff(lens); var drink = RowIcons.All(kind)[0]; return new IconNow(drink.Name, drink, full - (t * 5 + (lens == Lens.Purple ? 200 : 60)) % full, full, null, true, now); }
         var all = RowIcons.All(RowIcons.Boost); int round = (int)(t / 20); var mine = all.Where(i => _settings.BoostFields.Contains(i.Name)).ToArray(); var icon = mine.Length > 0 ? mine[round % mine.Length] : all[(round * 5 + 10) % 18];
         return new IconNow(icon.Name, icon, 900 - t % 20 * 45, 900, 1 + round % 4, true, now);
     }
@@ -789,10 +846,10 @@ public sealed class Overlay
             ["haste"] = Run(20, 10, 5), ["melody"] = Run(30, 1, 31), ["focus"] = Run(20, 1 + (int)(t / 2) % 10, 3), ["redboost"] = Run(15, 4, 2),
             ["flameheat"] = Run(20, 1, 9), ["darkheat"] = new(true, 1 + (int)(t / 3) % 12, 0, 1, false), ["flamefuel"] = Run(15, 1, 7), ["rage"] = Run(45, 2, 15),
             ["pollenmark"] = new(true, 3, 0, 1, false), ["honeymark"] = new(true, 1, 0, 1, false), ["blackbear"] = Run(30, 1, 8), ["brownbear"] = Run(30, 1, 27), ["pandabear"] = Run(30, 1, 16), ["polar"] = Run(30, 1, 12), ["motherbear"] = Run(30, 1, 22), ["sciencebear"] = Run(30, 1, 4), ["corruption"] = new(true, 11, 0, 1, false),
-            ["popstar"] = Run(45, 20 + (int)(t * 2) % 90, 33), ["blueboost"] = Run(15, 1 + (int)(t / 2) % 10, 2), ["bloat"] = new(true, 1, 0, 0.2 + t % 60 / 80, false), ["aura"] = new(true, 1 + (int)(t / 3) % 10, 0, 1, false), ["tide"] = new(true, 1, 0, 1, false)
+            ["popstar"] = Run(45, 20 + (int)(t * 2) % 90, 33), ["gummystar"] = Run(45, 5 + (int)(t * 2) % 90, 33), ["gummyball"] = Run(12, 60 + (int)(t * 40) % 940, 4), ["gummycombo"] = Run(8, 30 + (int)(t * 55) % 970, 6), ["whiteboost"] = Run(15, 1 + (int)(t / 3) % 10, 1), ["coconutcombo"] = new(true, 1 + (int)(t * 2) % 100, 0, 1, false), ["cloudboost"] = Run(8, 1, 3), ["stinger"] = Run(30, 1, 11), ["whitepetal"] = new(true, 1 + (int)(t / 2) % 30, 0, 1, false), ["blackpetal"] = new(true, 1 + (int)(t / 4) % 9, 0, 1, false), ["guidingstar"] = new(true, 1, 0, 1, false), ["blueboost"] = Run(15, 1 + (int)(t / 2) % 10, 2), ["bloat"] = new(true, 1, 0, 0.2 + t % 60 / 80, false), ["aura"] = new(true, 1 + (int)(t / 3) % 10, 0, 1, false), ["tide"] = new(true, 1, 0, 1, false)
         };
-        foreach (var b in Catalog.Buffs) if (b.Hive is not null && b.Hive != hive) buffs.Remove(b.Id);
+        foreach (var b in Catalog.Buffs) if (!Catalog.Fits(b.Hive, hive)) buffs.Remove(b.Id);
         return new Snapshot(buffs, hive == Catalog.Blue ? new Dictionary<string, int?> { ["pop"] = (int)(t * 2 + 10) % 31, ["bubblebombs"] = (int)(t * 1.5) % 26, ["drain"] = (int)(t * 1.2 + 5) % 31, ["coconut"] = (int)(t * 1.1 + 8) % 41 }
-            : new Dictionary<string, int?> { ["xflame"] = (int)(t * 1.5) % 26, ["scorch"] = (int)(t * 2 + 10) % 31 });
+            : hive == Catalog.White ? new Dictionary<string, int?> { ["gummy"] = 75, ["gummymorph"] = (int)(t * 2 + 6) % 31, ["starsaw"] = (int)(t / 4) % 3, ["inspirecoco"] = (int)(t / 2) % 5, ["petalstorm"] = (int)(t * 1.5) % 31, ["coconut"] = (int)(t * 1.1 + 8) % 41 } : new Dictionary<string, int?> { ["xflame"] = (int)(t * 1.5) % 26, ["scorch"] = (int)(t * 2 + 10) % 31 });
     }
 }

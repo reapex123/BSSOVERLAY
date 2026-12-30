@@ -21,6 +21,7 @@ public static class PollenBoost
         ["redboost"] = n => 1 + 0.2 * n,                // x1.2 for én, lægges sammen
         ["pollenmark"] = n => 1 + 0.5 * Math.Min(n, 3), // x1.5 for ét, x2.5 for tre
         ["blueboost"] = n => 1 + 0.2 * n,               // som Red Boost
+        ["whiteboost"] = n => 1 + 0.2 * n,
         ["aura"] = n => 1 + 0.02 * Math.Min(n, 10),     // x1.02 for hver
         ["popstar"] = _ => 2,                           // x2 til x4.5, også her det mindste
         ["star"] = _ => 2,                              // vokser op til x5, men hvor hurtigt er ukendt. Derfor regnes med det mindste.

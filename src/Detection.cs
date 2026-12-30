@@ -155,7 +155,8 @@ public sealed class BuffTemplate
         if (Def.Sticker)
         {
             // En blå tegning ligner himlen. Er der den samme farve uden om den, er det bare himmel eller vand.
-            if (Def.Hive == Catalog.Blue)
+            if (Def.Grey && (drawingScore < 0.94 || !IsGrey(img, mapX, mapY, tone: _tone))) return null;
+            if (Def.Pale)
             {
                 int same = 0, spots = 0;
                 for (int r = 1; r < Size - 1; r++)
@@ -211,15 +212,27 @@ public sealed class BuffTemplate
         return new BuffReading(x, y, low / Size, high / Size, null, drawingScore * 0.6 + bgScore * 0.4, size);
     }
 
+    /// <summary>Bladene er helt grå. Både tegningen og det lige uden om skal være næsten uden farve, og de to skal være tydeligt forskellige.</summary>
+    private bool IsGrey(PixelImage img, Span<int> mapX, Span<int> mapY, (int R, int G, int B) tone)
+    {
+        int coloured = 0; foreach (var p in _drawing) { var q = img[mapX[p.X], mapY[p.Y]]; if (Colors.Max(q) - Math.Min(q.R, Math.Min(q.G, q.B)) > 26) coloured++; }
+        if (coloured > _drawing.Length * 0.12) return false;
+        int strong = 0, near = 0, spots = 0;
+        for (int r = 3; r < Size - 1; r++) foreach (int c in _background[r]) { var q = img[mapX[c], mapY[r]]; spots++; if (Colors.Max(q) - Math.Min(q.R, Math.Min(q.G, q.B)) > 75) strong++; if (Colors.Diff(q, tone) < 34) near++; }
+        return strong < spots * 0.25 && near < spots * 0.1;
+    }
+
     public int? ReadStacks(PixelImage img, BuffReading r)
     {
         if (Def.MaxStacks <= 1) return 1;
-        double k = r.IconSize / (double)Size; bool pale = Def.Sticker && Def.Hive == Catalog.Blue;
+        double k = r.IconSize / (double)Size; bool pale = Def.Sticker && Def.Pale;
         int dx = (int)(DigitLeft * k), dy = (int)(DigitTop * k);
         var (found, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k, white: pale);
         // Tal over 99 skrives med mindre skrift, så de kan være der.
         if (value is null && Def.MaxStacks > 99) (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * 0.8, 3, white: pale);
-        if (!found) return Def.Sticker ? value : r.Popping ? null : 1; // spillet skriver intet tal ved 1 stack
+        // Gummyball går til x1000, og det tal er endnu lidt mindre.
+        if (value is null && Def.MaxStacks > 999) foreach (double part in new[] { 0.8, 0.7 }) if (value is null) { (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * part, 4, white: pale); if (value is null && part < 0.8) (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * part, 3, white: pale); }
+        if (!found) return Def.Sticker && Def.Duration > 0 ? value : Def.Sticker ? value ?? 1 : r.Popping ? null : 1; // spillet skriver intet tal ved 1 stack
         return value is >= 1 && value <= Def.MaxStacks ? value : null;
     }
 
@@ -288,6 +301,7 @@ public sealed class BuffBar
             bool recent = _scan - _lastFound.GetValueOrDefault(t.Def.Id, -99) < 12;
             if (!recent && (i + _scan) % 3 != 0) continue;
             if ((recent ? Shifted(img, y, t, ignore) : null) is { } moved) { result[t.Def.Id] = moved; _lastFound[t.Def.Id] = _scan; continue; }
+            if (t.Def.Grey) continue; // et sort blad ligner for meget andet, når det ikke står præcis i rækken
             if (Popping(img, y, t, ignore) is { } r) { result[t.Def.Id] = r; _lastFound[t.Def.Id] = _scan; }
         }
         OnePerPlace(result);
@@ -313,7 +327,7 @@ public sealed class BuffBar
     }
 
     /// <summary>Rækken starter til venstre og har plads til ca. 30 ikoner. Andre programmers fliser længere ude tæller ikke.</summary>
-    private int MaxX(PixelImage img) => Math.Min(_maxX, (int)Math.Min(1220, img.Width * 0.8));
+    private int MaxX(PixelImage img) => _count > 30 ? Math.Min(_maxX, img.Width) : Math.Min(_maxX, (int)Math.Min(1220, img.Width * 0.8)); // står ikonerne kant mod kant længere ud, følger vi med
 
     /// <summary>Ikoner i normal størrelse.</summary>
     private Dictionary<string, BuffReading> Normal(PixelImage img, int y, IReadOnlyList<D.Rectangle> ignore)
@@ -394,7 +408,7 @@ public sealed class CounterRow
 
     private void Load()
     {
-        _templates = Catalog.CountersFor(_hive).Concat(Catalog.ZoomedFor(_hive)).Select(c =>
+        _templates = Catalog.CountersFor(_hive).Concat(Catalog.ZoomedFor(_hive)).DistinctBy(c => c.Id).Select(c =>
         {
             var icon = Catalog.IconPixels(c.Id + "_find");
             var points = new List<IconPoint>();
@@ -407,8 +421,8 @@ public sealed class CounterRow
                 }
             // Alle tællere har samme olivengrønne bund. Det er symbolets røde og orange pixels, der skiller dem ad.
             // Star Saw og Coconut Combo kendes på det hvide og blå, som bunden slet ikke har.
-            bool pale = Catalog.Zoomed.Contains(c) || c.Hive == Catalog.Blue;
-            var symbol = points.Where(p => (p.R > 170 && p.G < 150) || (pale && p.B > 95)).ToArray();
+            bool pale = Catalog.Zoomed.Any(z => z.Id == c.Id) || c.Hive is Catalog.Blue or Catalog.White;
+            var symbol = points.Where(p => (p.R > 170 && p.G < 150) || (pale && p.B > 95) || (c.Own && (p.X - 17) * (p.X - 17) + (p.Y - 17) * (p.Y - 17) <= 121 && (p.B >= 62 || Math.Abs(p.R - p.G) >= 34))).ToArray();
             return (c, symbol, points.Except(symbol).ToArray());
         }).ToArray();
     }
@@ -430,18 +444,18 @@ public sealed class CounterRow
 
     public Dictionary<string, int?> Read(PixelImage img)
     {
-        var result = new Dictionary<string, int?>();
+        var result = new Dictionary<string, int?>(); var scores = new Dictionary<string, double>();
         bool turn = _round++ % 8 == 0; // hele området gennemsøges kun en gang imellem
         foreach (var (def, symbol, ground) in _templates)
         {
             // Ikke alle i blå hive har alle tre tællere. En, der aldrig er set, ledes der sjældnere efter.
-            int tries = _tries.GetValueOrDefault(def.Id); bool search = turn && (tries < 8 || _hive == Catalog.Red || _round / 8 % 5 == 0);
+            int tries = _tries.GetValueOrDefault(def.Id); bool search = turn && (tries < 8 || _hive != Catalog.Blue || _round / 8 % 5 == 0);
             double best = 0; int bx = 0, by = 0;
             void Try(int x, int y)
             {
                 if (x < 0 || y < 0 || x + Size > img.Width || y + Size > img.Height) return;
-                double s = Share(img, x, y, symbol, 0.7);
-                double o = s == 0 ? 0 : Share(img, x, y, ground, 0.7);
+                double s = Share(img, x, y, symbol, def.Need, def.Off);
+                double o = s == 0 ? 0 : Share(img, x, y, ground, def.Need, def.Off);
                 if (o > 0 && s + o > best) { best = s + o; bx = x; by = y; }
             }
             if (_places.TryGetValue(def.Id, out var last))
@@ -451,19 +465,39 @@ public sealed class CounterRow
                 for (int y = 0; y + Size <= img.Height; y++)
                     for (int x = 0; x + Size <= img.Width; x++) Try(x, y);
             if (best == 0) { if (search && !_places.ContainsKey(def.Id)) _tries[def.Id] = tries + 1; continue; }
+            // To tællere kan ikke stå samme sted. Så er det den, der ligner mest.
+            if (scores.Keys.FirstOrDefault(o => Math.Abs(_places[o].X - bx) < 12 && Math.Abs(_places[o].Y - by) < 12) is { } other)
+            {
+                if (scores[other] >= best) { _places.Remove(def.Id); continue; }
+                result.Remove(other); scores.Remove(other); _places.Remove(other);
+            }
+            scores[def.Id] = best;
             _tries.Remove(def.Id);
             _places[def.Id] = (bx, by);
-            if (def.Id == "starsaw") continue; // her er kun billedet interessant
-            int? value = CircleDigits.Read(img, bx, by);
+            if (def.Id == "starsaw" && _hive != Catalog.White) continue; // her er kun billedet interessant
+            int? value = CircleDigits.Read(img, bx, by); if (value is null && def.Ready && !HasInk(img, bx, by)) value = def.Max;
             result[def.Id] = value <= def.Max ? value : null;
         }
         return result;
     }
-    private static double Share(PixelImage img, int x, int y, IconPoint[] points, double min)
+    /// <summary>Står der noget tal på cirklen? Hvide punkter med sort lige ved siden af, dér hvor tallene plejer at stå.</summary>
+    private static bool HasInk(PixelImage img, int x, int y)
+    {
+        int ink = 0;
+        for (int j = 19; j < 34; j++)
+            for (int i = 11; i < 36; i++)
+            {
+                if (!img.Contains(x + i, y + j) || !img.Contains(x + i + 3, y + j) || img[x + i, y + j] is var p && Math.Min(p.R, Math.Min(p.G, p.B)) < 200) continue;
+                for (int d = -3; d <= 3; d++) if (img[x + i + d, y + j] is var q && Math.Max(q.R, Math.Max(q.G, q.B)) < 60) { ink++; break; }
+            }
+        return ink > 12;
+    }
+
+    private static double Share(PixelImage img, int x, int y, IconPoint[] points, double min, int off)
     {
         int miss = 0, maxMiss = (int)(points.Length * (1 - min));
         foreach (var p in points)
-            if (p.Diff(img[x + p.X, y + p.Y]) > 50 && ++miss > maxMiss) return 0;
+            if (p.Diff(img[x + p.X, y + p.Y]) > off && ++miss > maxMiss) return 0;
         return 1 - miss / (double)points.Length;
     }
 }

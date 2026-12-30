@@ -121,7 +121,7 @@ public sealed class ProfileStore
         Shared? file = null;
         try { if (new FileInfo(path).Length <= MaxFile) file = JsonSerializer.Deserialize<Shared>(File.ReadAllText(path)); }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
-        if (file is not { OverlayProfile: > 0, Data: { } data }) return "That file is not a BSS Boost Overlay profile.";
+        if (file is not { OverlayProfile: > 0, Data: { } data }) return "That file is not an BSS Boost Overlay profile.";
 
         // Filen kommer fra en anden, så alt i den holdes inden for det, menuen selv kan lave.
         data.Hidden ??= []; data.Clamp(); data.Format = Settings.Newest; if (!Backgrounds.Ready(data.Background)) data.Background = null;

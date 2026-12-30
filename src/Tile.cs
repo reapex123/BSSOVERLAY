@@ -73,17 +73,30 @@ public sealed class Tile : Border
         Paint(s.Active, !s.Active ? Off : warn ? Orange : timed ? Edge : Gold, warn ? WarnBack : DarkBack, s.Fraction, s.Active && timed && s.Stacks != 1);
     }
 
-    public void ShowCounter(bool active, int? value, int max)
+    /// <param name="ready">Tælleren har intet tal i spillet, men lyser, når den er klar.</param>
+    /// <param name="wait">Sekunder, til den er klar igen, hvis det vides.</param>
+    public void ShowCounter(bool active, int? value, int max, bool ready = false, double? wait = null)
     {
         bool full = active && value >= max * 0.85;
-        _value.Text = !active ? "--" : $"{Number(value)}/{max}";
+        _value.Text = !active ? wait is > 0 ? Math.Ceiling(wait.Value).ToString(CultureInfo.InvariantCulture) + "s" : "--" : ready && value >= max ? "READY" : $"{Number(value)}/{max}";
         Paint(active, !active ? Off : full ? Gold : Edge, DarkBack, active ? (value ?? 0) / (double)max : 0, false);
+    }
+
+    /// <summary>Hvor tæt bunden er, fra 0 til 1. Kun bunden: logo, tal og kant ændres ikke.</summary>
+    public static double Back { get; set; } = 1;
+    private static readonly System.Collections.Generic.Dictionary<(Brush, double), Brush> Thin = [];
+    private static Brush Thinner(Brush brush)
+    {
+        if (Back >= 1) return brush;
+        if (Thin.TryGetValue((brush, Back), out var ready)) return ready;
+        if (Thin.Count > 300) Thin.Clear();
+        var made = brush.Clone(); made.Opacity = brush.Opacity * Back; made.Freeze(); return Thin[(brush, Back)] = made;
     }
 
     private void Paint(bool active, Brush edge, Brush back, double fraction, bool badge)
     {
         IsOn = active;
-        BorderBrush = edge; Background = back;
+        BorderBrush = edge; Background = Thinner(back);
         _bar.Background = edge; _bar.Width = Math.Round(BarWidth * Math.Clamp(fraction, 0, 1)); // hele pixels, så der ikke tegnes om uden grund
         _icon.Opacity = active ? 1 : 0.22;
         _value.Opacity = _label.Opacity = active ? 1 : 0.5;

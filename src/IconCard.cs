@@ -28,10 +28,10 @@ public sealed class IconCard : Grid
     private double _last = -1;
     private RowIcon? _icon;
 
-    public IconCard(bool stinger)
+    public IconCard(Lens lens)
     {
-        Width = Wide; Height = High; _hurry = stinger ? 5 : 30;
-        _color = stinger ? Tile.Frozen(0xFF, 0x4D, 0x4D) : Tile.Frozen(0xFF, 0xC8, 0x2E);
+        Width = Wide; Height = High; _hurry = lens == Lens.Stinger ? 5 : 30;
+        _color = lens switch { Lens.Stinger => Tile.Frozen(0xFF, 0x4D, 0x4D), Lens.Smoothie => Tile.Frozen(0x7C, 0xE8, 0x5C), Lens.Purple => Tile.Frozen(0xC0, 0x7A, 0xFF), _ => Tile.Frozen(0xFF, 0xC8, 0x2E) };
         var c = _color.Color;
         var glow = new RadialGradientBrush { GradientStops = { new(Color.FromArgb(170, c.R, c.G, c.B), 0.72), new(Color.FromArgb(0, c.R, c.G, c.B), 1) } }; glow.Freeze();
         var disc = new Grid { Width = Wide, Height = Wide, VerticalAlignment = VerticalAlignment.Top, RenderTransform = _pop, RenderTransformOrigin = new Point(0.5, 0.5) };
@@ -44,12 +44,13 @@ public sealed class IconCard : Grid
     }
 
     /// <summary>Tiden, som den står på kortet. En tid, der kun er målt på ikonet, skrives ikke mere præcist, end den er.</summary>
-    public static string Text(double? left, double duration, bool exact)
+    public static string Text(double? left, double duration, bool exact, double doubt = 0)
     {
         if (left is not { } s) return "ON";
         if (duration <= 60) return s < 9.95 ? s.ToString("0.0", CultureInfo.InvariantCulture) : ((int)Math.Round(s)).ToString(CultureInfo.InvariantCulture);
         int whole = (int)Math.Ceiling(s);
         if (exact) return $"{whole / 60}:{whole % 60:00}";
+        if (doubt > 0.07 * duration) { int from = (int)Math.Max(0, (s - doubt) / 60), to = (int)Math.Ceiling(Math.Min(duration, s + doubt) / 60); return $"{from}-{Math.Max(to, from + 1)}m"; }
         return s >= 90 ? $"~{Math.Round(s / 60)}m" : $"~{Math.Ceiling(s / 10) * 10}s";
     }
 
@@ -61,7 +62,7 @@ public sealed class IconCard : Grid
         // Mere tid end før: den er fornyet.
         if (fresh || (left is { } l && _last >= 0 && l > _last + n.Duration * 0.08)) Pop();
         _last = left ?? -1;
-        _time.Text = Text(left, n.Duration, n.Exact); _stacks.Text = n.Stacks is > 1 and var x ? "x" + x : "";
+        _time.Text = Text(left, n.Duration, n.Exact, n.Doubt); _stacks.Text = n.Stacks is > 1 and var x ? "x" + x : "";
         bool hurry = left < _hurry;
         _ring.Set(left is { } s ? Math.Clamp(s / n.Duration, 0, 1) : 1, hurry && (int)(now * 5) % 2 == 0 ? Brushes.White : _color);
     }

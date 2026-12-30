@@ -11,7 +11,7 @@ namespace BssOverlay;
 /// </summary>
 public static class RowFrame
 {
-    private const int Size = BuffTemplate.Size, Most = 33;
+    private const int Size = BuffTemplate.Size, Most = 50; // hele bredden på en skærm med 1920. Under et stort boost kan der være over 40
 
     /// <param name="Y">Øverste kant.</param>
     /// <param name="Count">Pladser fra venstre til og med det sidste ikon.</param>
@@ -83,10 +83,10 @@ public sealed class RecentIcons
     }
 }
 
-/// <summary>Et ikon, der følges i rækken lige nu, med dets ur.</summary>
+/// <summary>Et ikon, der følges i rækken lige nu, med dets ur. Doubt er, hvor mange sekunder tiden kan være forkert til hver side.</summary>
 /// <param name="Seconds">Tid tilbage, da billedet blev taget. null, når tiden ikke kan aflæses.</param>
 /// <param name="Exact">BSS Boost Overlay så den begynde. Ellers er tiden målt på, hvor tømt ikonet er, og så er den kun cirka.</param>
-public sealed record IconNow(string Name, RowIcon Icon, double? Seconds, double Duration, int? Stacks, bool Exact, double Time)
+public sealed record IconNow(string Name, RowIcon Icon, double? Seconds, double Duration, int? Stacks, bool Exact, double Time, double Doubt = 0)
 {
     public double? Left(double now) => Seconds is { } s ? Math.Max(0, s - (now - Time)) : null;
 }
@@ -100,6 +100,8 @@ public sealed class IconTimer(string kind, double duration)
     private double _end = double.NegativeInfinity, _seen = double.NegativeInfinity, _popped = double.NegativeInfinity, _born = double.NegativeInfinity;
     private double _fullSince = double.PositiveInfinity, _solidSince = double.PositiveInfinity, _underSince = double.PositiveInfinity, _overSince = double.PositiveInfinity;
     private int _away, _hits;
+    /// <summary>Sidste gang ikonet blev set, eller noget dækkede for det. Et boost løber jo videre, mens et vindue ligger foran.</summary>
+    private double _known = double.NegativeInfinity, _first;
     /// <summary>Så længe skal ikonet være fyldt op igen, før det tæller som fornyet, når hoppet ikke blev set.</summary>
     private readonly double _patience = duration > 60 ? 4 : 0.3;
 
@@ -108,7 +110,8 @@ public sealed class IconTimer(string kind, double duration)
         if (hit is { } h)
         {
             if (h.Icon != _icon) { if (_icon is not null && now - _seen < 2) _away = 0; _icon = h.Icon; _tracker = new BuffTracker(_def); _end = double.NegativeInfinity; _hits = 0; }
-            else if (now - _seen > 2) { _end = double.NegativeInfinity; _hits = 0; }
+            else if (now - _seen > 2) { if (now - _known > (duration > 60 && _end > now ? 30 : 2)) _end = double.NegativeInfinity; _hits = 0; }
+            if (_hits == 0) _first = now;
             int x = h.Center - h.Size / 2, y = row + (RowIcon.Size - h.Size) / 2; var (low, high, clear, solid) = h.Icon.Fill(img, x, y, h.Size); bool full = low >= 0.95;
             // Den er lige startet: rækken var synlig uden den, eller den er fyldt helt op igen. Ikonet hopper også kun, når den fornyes.
             bool pops = Math.Abs(h.Size - RowIcon.Size) >= 3 && now - _popped > 1.5 && _hits > 20;
@@ -123,7 +126,7 @@ public sealed class IconTimer(string kind, double duration)
             bool filled = anew || (clear && was < 0.9 && now - _fullSince > (_tracker.Fits(_end) && _end > now ? duration > 60 ? 32 : 0.9 : _patience));
             bool fresh = false;
             if (start || again || filled) { _end = (start ? _born : anew ? _solidSince : filled && !again ? _fullSince : now) + duration; if (start) _born = double.NegativeInfinity; _tracker = new BuffTracker(_def); was = null; fresh = true; if (again) _popped = now; }
-            _away = 0; _hits++; _seen = now;
+            _away = 0; _hits++; _seen = _known = now;
             // Tiden kan kun gå ned, til ikonet bliver fyldt helt op. Alt andet, der peger opad, er spillet bagved, der skinner igennem.
             // Er slutningen kendt, måles der op mod den, så uret ikke kan kravle opad i små skridt.
             if (!fresh && _end > now && _tracker.Fits(_end)) was = (_end - now) / duration;
@@ -137,7 +140,7 @@ public sealed class IconTimer(string kind, double duration)
             if (clear && !dropped && !(low > was + 0.04)) _tracker.Update(new BuffReading(x, y, low, high, h.Icon.ReadStacks(img, x, y, h.Size), h.Score, h.Size), now, prompt);
             else _tracker.Hold(now);
         }
-        else if (hidden) { _tracker.Hold(now); _away = 0; }
+        else if (hidden) { _tracker.Hold(now); _away = 0; _known = now; }
         else { _tracker.Update(null, now, prompt); if (now - _seen > 1) _away++; }
 
         if (_icon is null) return null;
@@ -145,12 +148,15 @@ public sealed class IconTimer(string kind, double duration)
         if (!s.Active)
         {
             if (_hits < 2 || now - _seen > 0.3) return null;
-            return new IconNow(_icon.Name, _icon, _end > now ? _end - now : null, duration, null, _end > now, now);
+            if (_end > now) return new IconNow(_icon.Name, _icon, _end - now, duration, null, true, now);
+            // Intet at måle på endnu: så ved vi kun, at det højst kan vare så længe endnu.
+            double most = duration > 60 ? Math.Max(0, duration - (now - _first)) / 2 : 0;
+            return new IconNow(_icon.Name, _icon, most > 0 ? most : null, duration, null, false, now, most);
         }
         bool exact = _tracker.Fits(_end);
         // Begyndelsen blev ikke set, men bunden er gået en linje ned imens. Så er slutningen kendt næsten lige så godt.
         if (!exact && _tracker.Doubt < 0.006 * duration) return new IconNow(_icon.Name, _icon, s.Seconds, duration, s.Stacks, true, now);
-        // Dækker tegningen det meste af bunden (fx træstubben), kan tiden ikke måles. Så skrives den ikke.
-        return new IconNow(_icon.Name, _icon, exact ? _end - now : _tracker.Doubt > 0.07 * duration ? null : s.Seconds, duration, s.Stacks, exact, now);
+        // Dækker tegningen det meste af bunden (fx træstubben), kan tiden kun måles groft. Så skrives den som "9-12m".
+        return new IconNow(_icon.Name, _icon, exact ? _end - now : s.Seconds, duration, s.Stacks, exact, now, exact ? 0 : _tracker.Doubt);
     }
 }

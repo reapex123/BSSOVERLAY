@@ -40,7 +40,7 @@ public sealed partial class MenuWindow
             var card = CardOf(side); card.Margin = new Thickness(2); rates.Children.Add(card);
         }
         page.Children.Add(rates);
-        page.Children.Add(Hint("What you make right now is in the Boost window on your screen."));
+        page.Children.Add(Hint("Peak honey is the most you made in one second."));
 
         var honey = new StackPanel(); foreach (string name in new[] { "You made", "Start honey", "End honey", "Time" }) honey.Children.Add(Line(name, name, 16));
         page.Children.Add(CardOf(honey));
@@ -130,7 +130,89 @@ public sealed partial class MenuWindow
         _fieldPick.Text = "Tracking: " + (picked.Length == 0 ? "the highest boost" : picked.Length == 1 ? picked[0] : "the highest of " + string.Join(", ", picked)) + (_settings is { ShowFieldBoost: true, ShowRate: true, ShowOverlay: true } ? "" : "  (Field Boost is turned off)");
         double now = _reader.Now; var on = _reader.AllBoosts;
         _fieldLive.Text = !_reader.RobloxFound ? "Waiting for Roblox" : on.Length == 0 ? "No field boost right now"
-            : "Right now: " + string.Join("  ·  ", on.OrderByDescending(b => b.Stacks ?? 1).ThenByDescending(b => b.Seconds ?? 0).Select(b => $"{b.Name} x{b.Stacks ?? 1}" + (b.Left(now) is { } left ? " " + IconCard.Text(left, b.Duration, b.Exact) : "")));
+            : "Right now: " + string.Join("  ·  ", on.OrderByDescending(b => b.Stacks ?? 1).ThenByDescending(b => b.Seconds ?? 0).Select(b => $"{b.Name} x{b.Stacks ?? 1}" + (b.Left(now) is { } left ? " " + IconCard.Text(left, b.Duration, b.Exact, b.Doubt) : "")));
+    }
+
+    /// <summary>Kan beskederne i højre side læses lige nu?</summary>
+    private (string Text, Brush Color) MessageState(bool on, string off) => !on ? (off, Grey) : _reader.Messages switch
+    {
+        BuffReader.LootState.Reading when _reader.MineOnMessages => ("A BSS Boost Overlay window is on top of the messages. Click Move things and drag it away.", Yellow),
+        BuffReader.LootState.Reading => ("Reading the messages", Green),
+        BuffReader.LootState.Covered => ("A window covers the messages on the right side", Yellow),
+        BuffReader.LootState.NoText => ("Windows can't read text on this PC. Add English in Windows' language settings, then open BSS Boost Overlay again.", Yellow),
+        _ => ("Waiting for Roblox", Grey)
+    };
+
+    // ---------- Timere ----------
+
+    private const string TimeHelp = "Type the time that is left: 45 is 45 minutes, 1:30 is 1 hour 30 minutes, and 30s is 30 seconds. Press Enter to save.";
+    private UIElement? _timerHelp; private StackPanel? _timerRows; private TextBlock? _timerStatus; private readonly System.Windows.Shapes.Ellipse _timerDot = new() { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center, Stroke = Tile.Frozen(0x16, 0x22, 0x2B), StrokeThickness = 1.5 };
+    private readonly Dictionary<string, TextBlock> _timerLines = []; private string _timerOrder = "";
+
+    /// <summary>Timere for dispensere: dem, man følger, med knapper til at starte og slette, og derunder alle dem, man kan vælge.</summary>
+    private UIElement TimersPage()
+    {
+        var page = new StackPanel(); (_timerDot.Parent as Panel)?.Children.Remove(_timerDot); _timerOrder = "";
+        _timerStatus = Label("", 15, FontWeights.Bold); _timerStatus.TextWrapping = TextWrapping.Wrap; _timerStatus.Margin = new Thickness(9, 3, 0, 0);
+        var status = new DockPanel(); status.Children.Add(_timerDot); status.Children.Add(_timerStatus); page.Children.Add(CardOf(status));
+        page.Children.Add(Hint("Take a dispenser in the game, and its timer starts by itself. Walk past one, and BSS Boost Overlay reads the real time from the box at the top of the game. Is a time wrong? Click Set and type it yourself."));
+        // Ét flueben for hele Beesmas. Under det kan man stadig fjerne dem, man ikke bruger.
+        var bees = TimerPicks(true); bees.Visibility = _settings.TimerItems.Overlaps(TimerBoard.Beesmas) ? Visibility.Visible : Visibility.Collapsed; var beesHead = Heading("Beesmas"); beesHead.Visibility = bees.Visibility;
+        page.Children.Add(Switch("Beesmas (adds all Beesmas dispensers)", bees.Visibility == Visibility.Visible, on =>
+        {
+            foreach (string name in TimerBoard.Beesmas) if (on) _settings.TimerItems.Add(name); else _settings.TimerItems.Remove(name);
+            foreach (ToggleButton box in ((UniformGrid)bees).Children) box.IsChecked = on;
+            bees.Visibility = beesHead.Visibility = on ? Visibility.Visible : Visibility.Collapsed; ShowTimers(); _overlay.Refresh();
+        }));
+        page.Children.Add(Heading("Your timers")); _timerHelp = Hint(TimeHelp); _timerHelp.Visibility = Visibility.Collapsed; page.Children.Add(_timerHelp); _timerRows = new StackPanel(); page.Children.Add(_timerRows);
+        page.Children.Add(Heading("Pick what you want a timer for")); page.Children.Add(TimerPicks(false));
+        page.Children.Add(beesHead); page.Children.Add(bees);
+        ShowTimers();
+        return PowerBoard("Timers", page);
+    }
+
+    private UIElement TimerPicks(bool beesmas)
+    {
+        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-2, 0, -2, 0) };
+        foreach (var t in TimerBoard.All.Where(t => t.Beesmas == beesmas))
+        {
+            var words = new StackPanel { Margin = new Thickness(7, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center }; words.Children.Add(Label(t.Name, 13.5, FontWeights.Bold)); words.Children.Add(Label(t.Wait, 12));
+            var line = new StackPanel { Orientation = Orientation.Horizontal }; line.Children.Add(TimerBoard.Icon(t, 26)); line.Children.Add(words);
+            var box = new ToggleButton { Content = line, IsChecked = _settings.TimerItems.Contains(t.Name), Style = (Style)Resources["Pick"], Margin = new Thickness(2) }; System.Windows.Automation.AutomationProperties.SetName(box, "Timer " + t.Name);
+            box.Click += (_, _) => { if (box.IsChecked == true) _settings.TimerItems.Add(t.Name); else _settings.TimerItems.Remove(t.Name); Changed(); ShowTimers(); };
+            grid.Children.Add(box);
+        }
+        return grid;
+    }
+
+    private void ShowTimers()
+    {
+        if (_timerRows is null || _timerStatus is null) return;
+        var (text, color) = MessageState(_settings.ShowTimers, "The timers are off. Turn them on at the top."); _timerStatus.Text = text; _timerDot.Fill = color;
+        // Rækkefølgen her er fast, så knapperne ikke flytter sig, mens man skal til at klikke.
+        var mine = TimerBoard.All.Where(t => _settings.TimerItems.Contains(t.Name)).ToArray(); string order = string.Join('|', mine.Select(t => t.Name));
+        if (order != _timerOrder || _timerRows.Children.Count == 0)
+        {
+            _timerOrder = order; _timerRows.Children.Clear(); _timerLines.Clear();
+            foreach (var t in mine)
+            {
+                var row = new DockPanel();
+                var clear = TextButton("Clear", () => { _reader.Timers.Clear(t); ShowTimers(); _overlay.Refresh(); }); System.Windows.Automation.AutomationProperties.SetName(clear, "Clear timer " + t.Name);
+                var start = TextButton("Start", () => { _reader.Timers.Start(t); ShowTimers(); _overlay.Refresh(); }); System.Windows.Automation.AutomationProperties.SetName(start, "Start timer " + t.Name);
+                var time = _timerLines[t.Name] = Label("", 16, FontWeights.Bold); time.VerticalAlignment = VerticalAlignment.Center; time.Margin = new Thickness(0, 3, 6, 0);
+                // Skriv selv, hvor længe der er igen. Enter eller Save gemmer, og Esc fortryder.
+                var type = new TextBox { Width = 92, FontSize = 15, Padding = new Thickness(6, 3, 6, 2), VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 2, 0), MaxLength = 20 }; System.Windows.Automation.AutomationProperties.SetName(type, "Time left " + t.Name);
+                Button set = null!; void Close() { type.Visibility = Visibility.Collapsed; time.Visibility = Visibility.Visible; set.Content = "Set"; }
+                void Save() { if (TimerBoard.Written(type.Text) is { } left) { _reader.Timers.SetLeft(t, left); Close(); ShowTimers(); _overlay.Refresh(); } else { type.Text = ""; type.ToolTip = TimeHelp; type.BorderBrush = Tile.Frozen(0xE5, 0x3E, 0x4C); type.BorderThickness = new Thickness(2); type.Focus(); if (_timerHelp is not null) _timerHelp.Visibility = Visibility.Visible; } }
+                set = TextButton("Set", () => { if (type.Visibility == Visibility.Visible) { Save(); return; } type.Text = ""; type.ClearValue(Control.BorderBrushProperty); type.ClearValue(Control.BorderThicknessProperty); type.Visibility = Visibility.Visible; time.Visibility = Visibility.Collapsed; set.Content = "Save"; if (_timerHelp is not null) _timerHelp.Visibility = Visibility.Visible; type.Focus(); }); System.Windows.Automation.AutomationProperties.SetName(set, "Set timer " + t.Name);
+                type.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) { e.Handled = true; Save(); } else if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; Close(); } };
+                foreach (UIElement part in new UIElement[] { clear, set, start, time, type }) { DockPanel.SetDock(part, Dock.Right); row.Children.Add(part); }
+                var pic = TimerBoard.Icon(t, 26); pic.Margin = new Thickness(0, 0, 9, 0); DockPanel.SetDock(pic, Dock.Left); row.Children.Add(pic);
+                var name = Label(t.Name, 15, FontWeights.Bold); name.VerticalAlignment = VerticalAlignment.Center; name.Margin = new Thickness(0, 3, 0, 0); row.Children.Add(name); _timerRows.Children.Add(CardOf(row));
+            }
+            if (mine.Length == 0) _timerRows.Children.Add(Hint("Nothing picked yet. Pick some below."));
+        }
+        foreach (var t in mine) _timerLines[t.Name].Text = _reader.Timers.Left(t) is { } left ? TimerBoard.Text(left) : "Not started";
     }
 
     // ---------- Puffshroom og Macro ----------
@@ -143,6 +225,47 @@ public sealed partial class MenuWindow
         page.Children.Add(Switch("Show it on screen", _settings.ShowWax, v => _settings.ShowWax = v));
         _wax.AddTo(page); _wax.Show();
         return PowerBoard("Wax", page);
+    }
+
+    private Button? _stingerGo; private TextBlock? _stingerText;
+
+    /// <summary>Hotbar macro: hvilket slot, hvor tit, og start eller stop.</summary>
+    private UIElement StingerPage()
+    {
+        var page = new StackPanel();
+        _stingerGo = TextButton("", ToggleStinger); _stingerGo.MinWidth = 130;
+        _stingerText = Label("", 15, FontWeights.Bold); _stingerText.VerticalAlignment = VerticalAlignment.Center; _stingerText.TextWrapping = TextWrapping.Wrap; _stingerText.Margin = new Thickness(0, 3, 8, 0);
+        var row = new DockPanel(); DockPanel.SetDock(_stingerGo, Dock.Right); row.Children.Add(_stingerGo); row.Children.Add(_stingerText); page.Children.Add(CardOf(row));
+        page.Children.Add(Heading("Which slot should it press?"));
+        var slots = new UniformGrid { Columns = StingerMacro.Slots, Margin = new Thickness(-2, 0, -2, 0) };
+        for (int i = 1; i <= StingerMacro.Slots; i++)
+        {
+            int slot = i; var number = Label(i.ToString(), 17, FontWeights.Bold); number.HorizontalAlignment = HorizontalAlignment.Center; number.Margin = new Thickness(0, 3, 0, 0);
+            var box = new RadioButton { Content = number, GroupName = "stingerslot", IsChecked = _settings.AutoStingerSlot == i, Style = (Style)Resources["Choice"], Margin = new Thickness(2) };
+            System.Windows.Automation.AutomationProperties.SetName(box, "Macro slot " + i);
+            box.Checked += (_, _) => { _settings.AutoStingerSlot = slot; Changed(); };
+            slots.Children.Add(box);
+        }
+        page.Children.Add(slots);
+        page.Children.Add(Heading("How often?"));
+        page.Children.Add(Slide("Press it every", StingerMacro.Shortest, StingerMacro.Longest, 1, _settings.AutoStingerEvery, v => $"{v:0} sec", v => _settings.AutoStingerEvery = (int)Math.Round(v)));
+        page.Children.Add(Hint("BSS Boost Overlay presses your slot key for you, and only while Roblox is in front. It is always off when BSS Boost Overlay opens. Made for Stingers, but it works for anything in your hotbar."));
+        page.Children.Add(Hint("Careful: it uses up what is in that slot, and it types the number if you are chatting. Roblox or the game may not allow macros, so use it at your own risk."));
+        ShowStinger();
+        return Board("Hotbar macro", Scroll(page));
+    }
+
+    /// <summary>F9 eller knappen.</summary>
+    internal void ToggleStinger() { _overlay.AutoStinger.Toggle(); _overlay.Refresh(); ShowStinger(); }
+
+    private void ShowStinger()
+    {
+        if (_stingerGo is null || _stingerText is null) return;
+        var m = _overlay.AutoStinger; string key = _stingerKey ? " (F9)" : "";
+        _stingerGo.Content = (m.On ? "Stop" : "Start") + key;
+        System.Windows.Automation.AutomationProperties.SetName(_stingerGo, m.On ? "Stop hotbar macro" : "Start hotbar macro");
+        string used = m.Count == 1 ? "Pressed 1 time." : $"Pressed {m.Count} times.";
+        _stingerText.Text = _settings.AutoStingerSlot == 0 ? "Pick a slot first." : !m.On ? "It is off." : m.Waiting ? "On, but waiting for Roblox to be in front. " + used : $"On. Next in {Math.Ceiling(m.Left):0} sec. {used}";
     }
 
     private UIElement MacroPage()
@@ -210,14 +333,7 @@ public sealed partial class MenuWindow
         public void Show()
         {
             var reader = menu._reader; bool on = macro ? menu._settings.TrackMacro : menu._settings.TrackWax;
-            var (text, color) = !on ? ("Counting is off", Grey) : reader.Messages switch
-            {
-                BuffReader.LootState.Reading when reader.MineOnMessages => ("A BSS Boost Overlay window is on top of the messages. Click Move things and drag it away.", Yellow),
-                BuffReader.LootState.Reading => ("Reading the messages", Green),
-                BuffReader.LootState.Covered => ("A window covers the messages on the right side", Yellow),
-                BuffReader.LootState.NoText => ("Windows can't read text on this PC. Add English in Windows' language settings, then open BSS Boost Overlay again.", Yellow),
-                _ => ("Waiting for Roblox", Grey)
-            };
+            var (text, color) = menu.MessageState(on, "Counting is off");
             _status.Text = text; _dot.Fill = color;
             _clear.Content = reader.Now - _asked < 5 ? "Click again to delete the numbers" : "Start over";
             string state = $"{log.Version}|{log.Tens}"; if (state == _state) return;

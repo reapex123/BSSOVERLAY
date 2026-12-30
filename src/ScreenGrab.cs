@@ -57,6 +57,8 @@ public static class ScreenGrab
 {
     /// <summary>Kun til måling: en optagelse i stedet for spillet, så to udgaver får præcis det samme arbejde. Skærmen læses stadig, for det koster også.</summary>
     internal static Func<D.Rectangle, int[]?>? Playback;
+    /// <summary>Kun til test: læs det rigtige spil uden at gemme noget.</summary>
+    internal static bool LiveTest;
     private static readonly D.Rectangle PlaybackArea = new(0, 0, 1920, 1009);
     internal static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> ThreadNames = new();
     /// <summary>Kun til måling: hvilken tråd laver hvad?</summary>
@@ -125,6 +127,38 @@ public static class ScreenGrab
         return false;
     }
 
+    private static readonly WindowGrab Alone = new();
+    /// <summary>Ligger der noget oven på stedet, og kan Windows i stedet give et billede af Roblox alene? Så læses der gennem det, der ligger oven på.</summary>
+    public static bool SeesThrough(IntPtr h, D.Rectangle r) => Playback is null && WindowGrab.Supported && Overlapped(h, r) && Alone.Ready(h);
+
+    private static readonly object AboveLock = new();
+    private static D.Rectangle[] _above = [];
+    private static IntPtr _aboveFor;
+    private static long _aboveAt = long.MinValue / 2;
+    /// <summary>Rører et vindue, der ligger over spillet, ved området? Også dem, man kan klikke igennem. Listen er højst et kvart sekund gammel.</summary>
+    private static bool Overlapped(IntPtr h, D.Rectangle r)
+    {
+        lock (AboveLock)
+        {
+            if (_aboveFor != h || Environment.TickCount64 - _aboveAt > 250)
+            {
+                var all = new System.Collections.Generic.List<D.Rectangle>(); GetWindowRect(h, out var game);
+                EnumWindows((w, _) =>
+                {
+                    if (w == h) return false; // resten ligger under spillet
+                    if (!IsWindowVisible(w) || IsIconic(w) || !GetWindowRect(w, out var a) || a.Right - a.Left < 3 || a.Bottom - a.Top < 3) return true;
+                    if (DwmGetWindowAttribute(w, 14, out int cloaked, 4) == 0 && cloaked != 0) return true;
+                    // Skærmkortets og Discords egne overlays er gennemsigtige vinduer hen over hele spillet. De er næsten altid tomme.
+                    if ((GetWindowLong(w, -20) & 0x20) != 0 && a.Left <= game.Left + 8 && a.Top <= game.Top + 40 && a.Right >= game.Right - 8 && a.Bottom >= game.Bottom - 8) return true;
+                    all.Add(D.Rectangle.FromLTRB(a.Left, a.Top, a.Right, a.Bottom)); return true;
+                }, IntPtr.Zero);
+                _above = [.. all]; _aboveFor = h; _aboveAt = Environment.TickCount64;
+            }
+            foreach (var a in _above) if (a.IntersectsWith(r)) return true;
+            return false;
+        }
+    }
+
     public static bool IsOurs(IntPtr h)
     {
         GetWindowThreadProcessId(h, out uint pid);
@@ -154,6 +188,13 @@ public static class ScreenGrab
         private IntPtr _dc, _bitmap, _old, _bits;
         private int _w, _h;
         private int[] _px = [];
+
+        /// <summary>Det samme stykke, men kun af Roblox-vinduet, uden det, der ligger oven på. null, når det ikke kan lade sig gøre lige nu.</summary>
+        public PixelImage? FromWindow(D.Rectangle area)
+        {
+            if (area.Width != _w || area.Height != _h) Prepare(area.Width, area.Height);
+            return Alone.Copy(area, _px) ? PixelImage.Of(_w, _h, _px) : null;
+        }
 
         /// <summary>Billedet gælder kun, til der tages et nyt. Skal det gemmes, skal det kopieres.</summary>
         public unsafe PixelImage Take(D.Rectangle area)
@@ -211,6 +252,9 @@ public static class ScreenGrab
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int what);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int what, out int value, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();

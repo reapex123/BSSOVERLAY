@@ -26,12 +26,15 @@ public sealed class RowIcon
     private readonly int _full;       // den fulde bunds farve
     private readonly int[][] _bottom; // hvor bunden kan ses, række for række
 
+    private readonly int[][] _wide;   // de rækker, hvor tegningen dækker venstre side: bunden i hele rækken. Tallet kan ligge oven på noget af den.
     private readonly int? _ground;
+    /// <summary>En drik har aldrig et tal i hjørnet, så dér må hele tegningen bruges.</summary>
+    private readonly bool _plain;
 
     /// <param name="ground">Bundens farve, når den kendes. Så skal bunden også passe: Field Winds har samme tegning som et boost, men hvid bund.</param>
     public RowIcon(int[] pixels, int? ground = null, string name = "")
     {
-        Pixels = pixels; _ground = ground; Name = name;
+        Pixels = pixels; _ground = ground; _plain = ground == RowIcons.DrinkGround; Name = name;
         var img = PixelImage.Of(Size, Size, pixels);
         var straight = Enumerable.Range(0, Size).ToArray();
         // Bunden tømmes oppefra, så de nederste rækker har den fulde farve længst. Den tømte del er gennemsigtig:
@@ -40,21 +43,24 @@ public sealed class RowIcon
         foreach (int full in new[] { Middle(Size - 4), Middle(Size - 1) })
             foreach (int c in new[] { full, Mix(full, 35), Mix(full, 110), Mix(full, 190) })
                 if (grounds.All(g => RoundCut.Diff(g, c) > 40)) grounds.Add(c);
-        _lines = Enumerable.Range(2, Size - 4).Select(y => Make(y, Enumerable.Range(2, (y < DigitTop ? Size - 2 : DigitLeft) - 2).ToArray())).Where(l => l.Length > 90).ToArray();
+        _lines = Enumerable.Range(2, Size - 4).Select(y => Make(y, Enumerable.Range(2, (_plain || y < DigitTop ? Size - 2 : DigitLeft) - 2).ToArray())).Where(l => l.Length > 90).ToArray();
         _total = _lines.Sum(l => l.Length);
         _quick = _lines.OrderByDescending(l => l.Length).Take(5).Select(l => Make(l.Y, l.X.Where((_, i) => i % 2 == 0).ToArray())).ToArray();
 
         // Selve tegningen har samme farve hele tiden, uanset hvad der er bagved. Kanter er udviskede og tæller ikke med.
         _drawing = (from y in Enumerable.Range(2, Size - 4) let under = Middle(y)
-                    from x in Enumerable.Range(2, (y < DigitTop ? Size - 2 : DigitLeft) - 2)
+                    from x in Enumerable.Range(2, (_plain || y < DigitTop ? Size - 2 : DigitLeft) - 2)
                     let p = img[x, y] where Colors.Diff(p, ((under >> 16) & 255, (under >> 8) & 255, under & 255)) >= (_ground is null ? 60 : 38) // kendes bunden, må tegningen gerne ligne den lidt (græskarret er orange på gulbrunt)
                         && Colors.Diff(p, img[x - 1, y]) < 45 && Colors.Diff(p, img[x + 1, y]) < 45 && Colors.Diff(p, img[x, y - 1]) < 45 && Colors.Diff(p, img[x, y + 1]) < 45
                     select new IconPoint(x, y, p.R, p.G, p.B)).ToArray();
         _full = _ground ?? Middle(Size - 4);
         _bottom = Enumerable.Range(0, Size).Select(y => Enumerable.Range(1, Size - 2)
-            .Where(x => (y < DigitTop || x < DigitLeft) && (_ground is { } g ? RoundCut.Diff(pixels[y * Size + x] & 0xFFFFFF, g) <= 24 : x <= 3 || x >= Size - 4)).ToArray()).ToArray();
+            .Where(x => (_plain || y < DigitTop || x < DigitLeft) && (_ground is { } g ? RoundCut.Diff(pixels[y * Size + x] & 0xFFFFFF, g) <= 24 && (!_plain || Clean(x, y, g)) : x <= 3 || x >= Size - 4)).ToArray()).ToArray();
+        _wide = Enumerable.Range(0, Size).Select(y => _ground is not { } g || _bottom[y].Length >= 3 ? [] : Enumerable.Range(1, Size - 2).Where(x => RoundCut.Diff(pixels[y * Size + x] & 0xFFFFFF, g) <= 24).ToArray()).ToArray();
         _dark = _drawing.Length > 0 && _drawing.Average(p => Colors.Max((p.R, p.G, p.B))) < 90;
 
+        // Drikkene har en blød kant om tegningen. Kun bund, der har bund på alle fire sider, tæller.
+        bool Clean(int x, int y, int g) => new[] { (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1) }.All(n => n.Item2 is < 0 or >= Size || RoundCut.Diff(pixels[n.Item2 * Size + n.Item1] & 0xFFFFFF, g) <= 24);
         Line Make(int y, int[] xs)
         {
             var seen = new float[xs.Length * 3]; float length = Read(img, 0, 0, straight, y, xs, seen);
@@ -83,6 +89,8 @@ public sealed class RowIcon
             return Of(16) << 16 | Of(8) << 8 | Of(0);
         }
     }
+
+    public bool IsDrink => _plain;
 
     /// <summary>Er der nok tegning til at kende ikonet igen? En ensfarvet flade ligner alt muligt.</summary>
     public bool Usable => _lines.Length >= 10 && _total > 2500;
@@ -158,8 +166,9 @@ public sealed class RowIcon
 
     // Målt i spillet. Et boosts fulde bund er 83 % guld og 17 % af det, der er bagved. En tømt bund er halvt gennemsigtig og meget mørkere,
     // så de to kan ikke forveksles, uanset hvad der er bagved. Det samme gælder rød: en tømt bund bliver aldrig så rød som en fuld.
-    private bool Full((int R, int G, int B) p) => _ground == RowIcons.StingerGround ? p.R >= 202 && p.G <= 62 && p.B <= 62 : p.R is >= 179 and <= 232 && p.G is >= 158 and <= 213 && p.B is >= 44 and <= 112;
-    private bool Emptied((int R, int G, int B) p) => _ground == RowIcons.StingerGround ? p.R is >= 48 and <= 197 && p.G <= 134 && p.B <= 134 : p.R is >= 70 and < 179 && p.G is >= 62 and <= 174 && p.B is >= 16 and <= 134;
+    // Drikkenes gul-orange er målt i to videoer: rød 220-253, grøn 191-205 og blå 73-122.
+    private bool Full((int R, int G, int B) p) => _plain ? p.R >= 206 && p.G is >= 168 and <= 226 && p.B is >= 44 and <= 138 : _ground == RowIcons.StingerGround ? p.R >= 202 && p.G <= 62 && p.B <= 62 : p.R is >= 179 and <= 232 && p.G is >= 158 and <= 213 && p.B is >= 44 and <= 112;
+    private bool Emptied((int R, int G, int B) p) => _plain ? p.R is >= 36 and < 206 && p.G is >= 26 and <= 200 && p.B is >= 8 and <= 190 : _ground == RowIcons.StingerGround ? p.R is >= 48 and <= 197 && p.G <= 134 && p.B <= 134 : p.R is >= 70 and < 179 && p.G is >= 62 and <= 174 && p.B is >= 16 and <= 134;
 
     /// <summary>Bunden er fuld fra en bestemt linje og ned. Spillets egen sorte infoboks kan dække det nederste, så det er den øverste fulde linje, der tæller.</summary>
     private (double Low, double High, bool Clear, bool Solid) KnownFill(PixelImage img, int x, int y, int size)
@@ -167,8 +176,21 @@ public sealed class RowIcon
         var map = Maps[size]; var kind = new int[Size]; // 1 = fuld, -1 = tømt, 2 = noget andet dækker, 0 = tegningen fylder det hele
         for (int row = 0; row < Size; row++)
         {
-            if (_bottom[row].Length < 3) continue;
             int full = 0, gone = 0;
+            if (_plain && _bottom[row].Length < 3)
+            {
+                // Kruset når næsten helt ud til kanten. Den yderste kolonne er altid bund, og den er nok.
+                if (RoundCut.Diff(Pixels[row * Size] & 0xFFFFFF, RowIcons.DrinkGround) > 24) continue;
+                var p = img[x + map[0], y + map[row]]; kind[row] = Full(p) ? 1 : Emptied(p) ? -1 : 0;
+                continue;
+            }
+            if (_bottom[row].Length < 3)
+            {
+                // Hvide og sorte pixels er tallet. Resten skal være enige.
+                foreach (int col in _wide[row]) { var p = img[x + map[col], y + map[row]]; if (Full(p)) full++; else if (Emptied(p)) gone++; }
+                if (full + gone >= Math.Max(3, _wide[row].Length * 0.4)) kind[row] = full >= (full + gone) * 0.8 ? 1 : gone >= (full + gone) * 0.8 ? -1 : 0;
+                continue;
+            }
             foreach (int col in _bottom[row]) { var p = img[x + map[col], y + map[row]]; if (Full(p)) full++; else if (Emptied(p)) gone++; }
             kind[row] = full >= _bottom[row].Length * 0.6 ? 1 : gone >= _bottom[row].Length * 0.6 ? -1 : 2;
         }
@@ -181,7 +203,7 @@ public sealed class RowIcon
             if (sum > best) { best = sum; top = from; }
         }
         while (top >= 0 && kind[top] != 1) top++;
-        int above = -1, seen = 0; for (int row = 0; row < (top < 0 ? Size : top); row++) if (kind[row] == -1) { above = row; seen++; }
+        int above = -1, seen = 0; for (int row = 0; row < (top < 0 ? Size : top); row++) if (kind[row] == -1) { above = row; seen++; } else if (kind[row] == 2 && top >= 0) above = row; // meget lyst bagved
         if (top < 0 && seen < 3) return (0, 1, false, false);
         double low = top < 0 ? 0 : Size - top, high = Size - above - 1;
         if (top is >= 0 and <= 1 && above < 0) low = high = Size;
@@ -191,6 +213,7 @@ public sealed class RowIcon
     /// <summary>Tallet nederst til højre. Spillet skriver intet ved ét.</summary>
     public int? ReadStacks(PixelImage img, int x, int y, int size)
     {
+        if (_plain) return 1;
         double k = size / (double)Size; int dx = (int)(DigitLeft * k), dy = (int)(DigitTop * k);
         var (found, value) = DigitReader.Read(img, x + dx, y + dy, size - dx, size - dy, k);
         return found ? value : size == Size ? 1 : null;
@@ -248,6 +271,8 @@ public sealed class RowIcon
 public sealed class RowFinder(int every = 3, int turn = 0)
 {
     public const double Sure = 0.86, Known = 0.76;
+    /// <summary>Drikkenes tegning er så særlig, at intet andet i spillet kommer over 0,5. Så må de gerne være sløret mere af det bagved.</summary>
+    private const double SureDrink = 0.72, KnownDrink = 0.64;
     private int? _center;
     private RowIcon? _last;
     private int _missed, _turn = turn;
@@ -264,12 +289,12 @@ public sealed class RowFinder(int every = 3, int turn = 0)
         {
             int y = row + (RowIcon.Size - size) / 2;
             if (x < 0 || y < 0 || x + size > img.Width || y + size > img.Height) return;
-            double need = _center is { } c && Math.Abs(x + size / 2 - c) <= 45 ? Known : Sure;
-            if (need == Sure && !icon.GroundFits(img, x, y, size)) return; // hurtig at tjekke, så den tages først
+            double need = _center is { } c && Math.Abs(x + size / 2 - c) <= 45 ? icon.IsDrink ? KnownDrink : Known : icon.IsDrink ? SureDrink : Sure;
+            if (need is Sure or SureDrink && !icon.GroundFits(img, x, y, size)) return; // hurtig at tjekke, så den tages først
             double s = icon.Score(img, x, y, size, need);
             if (s >= need && s > best) { best = s; center = x + size / 2; who = icon; big = size; }
         }
-        int end = (int)Math.Min(1220, img.Width * 0.8);
+        int end = (int)Math.Min(1220, img.Width * 0.8); if (RowFrame.At(img, row).Count is > 30 and var many) end = Math.Min(img.Width - RowIcon.Size, Math.Max(end, many * RowIcon.Size));
         // Først dér, hvor det lige var. Så skifter luppen heller ikke frem og tilbage, når man har to boosts.
         if (_last is { } same && _center is { } at && icons.Contains(same)) for (int x = at - 19 - 45; x <= at - 19 + 45; x++) Try(same, x, RowIcon.Size);
         // Så alle pladserne i rækken for alle ikoner: her dukker et nyt ikon op, og det skal ses med det samme.
@@ -290,27 +315,37 @@ public sealed class RowFinder(int every = 3, int turn = 0)
 /// <summary>De ikoner, der følges i rækken: dem, BSS Boost Overlay kender fra start, og dem, brugeren selv har peget på (de gemmes som små billeder på pc'en).</summary>
 public static class RowIcons
 {
-    public const string Stinger = "stinger", Boost = "fieldboost";
+    public const string Stinger = "stinger", Boost = "fieldboost", Smoothie = "smoothie", Purple = "purple";
     private const int Most = 8;
     /// <summary>Test bruger sin egen mappe.</summary>
     internal static string? TestFolder;
     private static string? Folder => TestFolder ?? (Settings.TestMode ? null : Path.Combine(Path.GetDirectoryName(Settings.FilePath)!, "icons"));
 
-    internal const int BoostGround = 0xB8A452, StingerGround = 0xFF0000;
-    private static readonly RowIcon[] KnownStinger = BuiltIn("row_stinger", StingerGround), KnownBoosts = BuiltIn("row_boost_", BoostGround);
+    internal const int BoostGround = 0xB8A452, StingerGround = 0xFF0000, DrinkGround = 0xF5C757;
+    private static readonly RowIcon[] KnownStinger = BuiltIn("row_stinger", StingerGround), KnownBoosts = BuiltIn("row_boost_", BoostGround), KnownSmoothie = BuiltIn("row_drink_smoothie", DrinkGround), KnownPurple = BuiltIn("row_drink_purple", DrinkGround);
 
     private static RowIcon[] BuiltIn(string start, int ground) =>
         typeof(RowIcons).Assembly.GetManifestResourceNames().Where(n => n.StartsWith(start, StringComparison.Ordinal)).Order().Select(n => new RowIcon(Catalog.IconPixels(n).Data, ground, NameOf(n))).ToArray();
 
     internal static RowIcon[] BuiltInBoosts => KnownBoosts;
 
+    /// <summary>Kan ikonet være det, brugeren leder efter? Alle field boosts har guldbund, og en Stinger er rød. Navnet er sat, når BSS Boost Overlay allerede kender det.</summary>
+    public static (bool Can, string? Name) Check(string kind, RowIcon icon)
+    {
+        var img = PixelImage.Of(RowIcon.Size, RowIcon.Size, icon.Pixels); var known = kind == Stinger ? KnownStinger : KnownBoosts;
+        if (known.Length == 0 || !known[0].GroundFits(img, 0, 0, RowIcon.Size)) return (false, null);
+        // Uret er mere orange end et boost.
+        if (kind == Boost && Enumerable.Range(0, 12).Count(i => img[1 + i % 4, 33 + i / 4] is var p && p.R - p.G > 45) > 6) return (false, null);
+        return (true, known.Select(k => (k.Name, Score: k.Score(img, 0, 0, RowIcon.Size, RowFinder.Known))).Where(k => k.Score >= RowFinder.Known).OrderByDescending(k => k.Score).FirstOrDefault().Name);
+    }
+
     private static string NameOf(string file) => file.Split('_')[^1] switch
     {
-        "blueflower" => "Blue Flower", "mountain" => "Mountain Top", "pepper" => "Pepper", "pine" => "Pine Tree", "hub" => "Hub", var x => char.ToUpperInvariant(x[0]) + x[1..]
+        "blueflower" => "Blue Flower", "mountain" => "Mountain Top", "pepper" => "Pepper", "pine" => "Pine Tree", "hub" => "Hub", "smoothie" => "Super Smoothie", "purple" => "Purple Potion", var x => char.ToUpperInvariant(x[0]) + x[1..]
     };
 
     /// <summary>Alt, der skal kigges efter.</summary>
-    public static RowIcon[] All(string kind) => [.. kind == Stinger ? KnownStinger : KnownBoosts, .. Load(kind)];
+    public static RowIcon[] All(string kind) => kind == Smoothie ? KnownSmoothie : kind == Purple ? KnownPurple : [.. kind == Stinger ? KnownStinger : KnownBoosts, .. Load(kind)];
 
     /// <summary>Kun dem, brugeren selv har peget på.</summary>
     public static RowIcon[] Load(string kind)

@@ -132,6 +132,8 @@ public sealed class MessageTracker
     }
 
     internal Action<string>? Trace;
+    /// <summary>Hver tekst, der læses, også dem, der ikke er noget at tælle. Den samme besked kan komme flere gange.</summary>
+    public Action<string>? Heard;
     private readonly MessageBars _bars = new();
     private readonly BarText _ocr = new();
     private readonly List<Line> _lines = [];
@@ -210,7 +212,7 @@ public sealed class MessageTracker
             // Alt andet end honning læses igen to gange i sekundet, så længe det kan ses.
             if (l.Counted && l.Again == 0 && now - l.Checked > 0.5 && l.Best!.Item != "Honey") l.Again = 1;
             if (l.Done) { if (l.Again > 0 && l.Counted && still) { budget--; l.Again--; l.Checked = now; Check(l, Gain.Parse(_ocr.Read(img, bar, l.Again % 2 == 0 ? 3 : 4))); } continue; }
-            budget--; string text = _ocr.Read(img, bar, l.Reads % 2 == 0 ? 3 : 4); l.Reads++;
+            budget--; string text = _ocr.Read(img, bar, l.Reads % 2 == 0 ? 3 : 4); l.Reads++; Heard?.Invoke(text);
             if (l.Reads == 1) ReadCount++;
             if (Gain.Parse(text) is { } gain)
             {
@@ -237,9 +239,14 @@ public sealed class MessageTracker
         }
         return news;
 
+        // Alt, der står på skærmen lige nu.
+        List<(Bar Bar, Gain? Text)> Texts() => texts ??= [.. bars.Select(b => b.Bar).Concat(faint).Select(b => (b, Gain.Parse(_ocr.Read(img, b)) ?? Gain.Parse(_ocr.Read(img, b, 4))))];
         void Count(Line l)
         {
             l.Done = l.Counted = true; l.Again = 2; var g = l.Best!;
+            // En ny besked kommer nederst med fuld farve. Er den svagere, eller mangler stedet, og stod der lige før den samme ting i samme antal på pladsen, er det den, bare læst forkert.
+            if (g.Amount > 0 && (l.First < 0.97 || g.Source.Length == 0) && _lines.FirstOrDefault(o => o != l && o.Counted && o.Since < l.Since && o.Best!.Item == g.Item && o.Best.Amount == g.Amount && l.Since - o.Seen < 1.5 && Math.Abs(o.Top - l.Top) <= 40) is { } twin && Texts().Count(t => t.Text is { } x && x.Item == g.Item && x.Amount == g.Amount) < 2)
+            { l.Votes.Clear(); l.Votes[twin.Best!] = 3; l.Root = twin.Root; l.Since = twin.Since; return; }
             // Er en senere besked i samme kæde allerede talt, er den her talt med i den.
             if (g.Amount > 0 && l.Seen < now && _lines.Any(o => o != l && o.Counted && o.Since > l.Since && o.Root <= l.Since && Key(o.Best, g) && o.Best!.Amount > g.Amount)) { l.Root = l.Since; return; }
             int before = g.Amount == 0 ? 0 : Before(l); if (g.Amount == 0 || g.Amount > before) news.Add(g with { Amount = g.Amount - before });
@@ -256,7 +263,7 @@ public sealed class MessageTracker
         int Before(Line l)
         {
             var g = l.Best!; l.Root = l.Since;
-            var old = _lines.Where(o => o != l && o.Best is { } b && Key(b, g) && b.Amount > 0 && b.Amount < g.Amount && o.Since < l.Since && (l.Since - o.Since) is var age && ((age < Merges && o.First >= 0.85) || (o.Alpha >= Bright - 0.15 && (age < Merges || (o.Hidden ? age < Unseen : age < Never && o.Seen > l.Since - 0.6 && o.Seen < l.Since + 0.2 && Room(o, l))) && !There(o, l)))).MaxBy(o => o.Since);
+            var old = _lines.Where(o => o != l && o.Best is { } b && Key(b, g) && b.Amount > 0 && b.Amount < g.Amount && o.Since < l.Since && (l.Since - o.Since) is var age && (Grew(o, l, age) || (age < Merges && o.First >= 0.85) || (o.Alpha >= Bright - 0.15 && (age < Merges || (o.Hidden ? age < Unseen : age < Never && o.Seen > l.Since - 0.6 && o.Seen < l.Since + 0.2 && Room(o, l))) && !There(o, l)))).MaxBy(o => o.Since);
             if (old is null) return 0;
             // Spillet har taget den gamle væk, så ingen bjælke kan være den igen.
             if (!old.Hidden && old.Seen < l.Since + 0.2) old.Gone = true;
@@ -267,6 +274,9 @@ public sealed class MessageTracker
             // Det højeste, der er talt i kæden. Den nærmeste kan være sprunget over, fordi der kom mange lige efter hinanden.
             return Math.Max(done, _lines.Where(o => o != l && o.Counted && o.Root == l.Root && Key(o.Best, g) && o.Best!.Amount < g.Amount).Select(o => o.Best!.Amount).DefaultIfEmpty(0).Max());
         }
+        // En lang kæde, fx "+14 Blueberries" og så "+22". Kommer der to lige efter hinanden, når den midterste aldrig at blive læst, og så ser springet ud til at være for gammelt.
+        // Er det nye tal kun lidt højere, og er det gamle væk fra skærmen, er det den samme kæde.
+        bool Grew(Line o, Line l, double age) => age is >= Merges and < 6 && o.Root < o.Since - 0.01 && o.Best!.Amount >= 5 && l.Best!.Amount <= 2 * o.Best.Amount && !Texts().Any(t => t.Text is { } x && x.Item == o.Best.Item && x.Amount == o.Best.Amount);
         // Var der plads til den gamle, da de nye skubbede den op? Ellers er den bare gledet ud over toppen og ikke lagt sammen med nogen.
         bool Room(Line o, Line l) => o.Top - 31 * _lines.Count(x => x.Since > o.Seen && x.Since <= l.Since && x.First >= 0.85) > 30;
         // Nye beskeder kommer altid nederst. Står der en ældre under den her, er den ikke ny.
@@ -275,10 +285,10 @@ public sealed class MessageTracker
         bool There(Line o, Line l)
         {
             if (o.Sure > l.Since + 0.2) return true;
-            texts ??= [.. bars.Select(b => b.Bar).Concat(faint).Select(b => (b, Gain.Parse(_ocr.Read(img, b)) ?? Gain.Parse(_ocr.Read(img, b, 4))))];
-            Trace?.Invoke($"{now:F1} er [{o.Best}] der endnu? set {o.Seen:F1} a={o.Alpha:F2} y={o.Top}: " + string.Join(" ", texts.Select(t => $"({t.Bar.Top}{(t.Bar.Even ? "" : "~")} {t.Text?.Amount} {t.Text?.Item} {t.Text?.Source})")));
+            Texts();
+            Trace?.Invoke($"{now:F1} er [{o.Best}] der endnu? set {o.Seen:F1} a={o.Alpha:F2} y={o.Top}: " + string.Join(" ", texts!.Select(t => $"({t.Bar.Top}{(t.Bar.Even ? "" : "~")} {t.Text?.Amount} {t.Text?.Item} {t.Text?.Source})")));
             // Kan bjælken ikke læses, men er den på den gamles plads, er det den.
-            return texts.Any(t => Math.Abs(t.Bar.Top - l.Top) > 3 && (t.Text is { Source.Length: > 0 } x ? Same(o.Best, x) : o.Seen > l.Since + 0.2 && Math.Abs(t.Bar.Top - o.Top) <= 3));
+            return texts!.Any(t => Math.Abs(t.Bar.Top - l.Top) > 3 && (t.Text is { Source.Length: > 0 } x ? Same(o.Best, x) : o.Seen > l.Since + 0.2 && Math.Abs(t.Bar.Top - o.Top) <= 3));
         }
         void Take(Line l, (Bar Bar, float[] Shape, double Alpha) b)
         {

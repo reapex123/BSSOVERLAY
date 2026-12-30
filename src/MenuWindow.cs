@@ -19,15 +19,15 @@ namespace BssOverlay;
 /// <summary>Menuen: sidebar til venstre, én side ad gangen til højre.</summary>
 public sealed partial class MenuWindow : Window
 {
-    public const string Version = "1.0.0";
-    private const int HotkeyToggle = 2, HotkeyProfile = 3, HotkeyPrices = 4, HotkeyBoost = 5, VkF8 = 0x77, VkF10 = 0x79, VkF6 = 0x75, VkF7 = 0x76, ModNoRepeat = 0x4000, WmHotkey = 0x0312;
+    public const string Version = "1.1.0";
+    private const int HotkeyToggle = 2, HotkeyProfile = 3, HotkeyPrices = 4, HotkeyBoost = 5, HotkeyStinger = 6, VkF8 = 0x77, VkF9 = 0x78, VkF10 = 0x79, VkF6 = 0x75, VkF7 = 0x76, ModNoRepeat = 0x4000, WmHotkey = 0x0312;
 
     private static readonly Brush
         Card = Theme.Card, Ink = Theme.Ink, Green = Tile.Frozen(0x12, 0x8A, 0x35), Yellow = Tile.Frozen(0xFF, 0xD0, 0x47), Grey = Tile.Frozen(0x6A, 0x77, 0x7F);
 
     // Ikoner fra Windows' egen symbolskrift (Segoe Fluent Icons / Segoe MDL2 Assets).
     private const string IcoHome = "\uE80F", IcoTiles = "\uE71D", IcoSmile = "\uE76E", IcoLayout = "\uE740", IcoRate = "\uE71E", IcoVoice = "\uE767", IcoSize = "\uE740",
-        IcoEye = "\uE7B3", IcoHide = "\uED1A", IcoPlay = "\uE768", IcoWarn = "\uE7BA", IcoMin = "\uE921", IcoClose = "\uE8BB", IcoProfile = "\uE77B", IcoPrice = "\uE8EC", IcoCalc = "\uE8EF", IcoGear = "\uE713", IcoMute = "\uE74F", IcoBoost = "\uE945", IcoStop = "\uE71A", IcoWax = "\uE9D5", IcoMacro = "\uE7B8";
+        IcoEye = "\uE7B3", IcoHide = "\uED1A", IcoPlay = "\uE768", IcoWarn = "\uE7BA", IcoMin = "\uE921", IcoClose = "\uE8BB", IcoProfile = "\uE77B", IcoPrice = "\uE8EC", IcoCalc = "\uE8EF", IcoGear = "\uE713", IcoMute = "\uE74F", IcoBoost = "\uE945", IcoStop = "\uE71A", IcoWax = "\uE9D5", IcoMacro = "\uE7B8", IcoStinger = "\uE916", IcoMove = "\uE7C2", IcoTimer = "\uE823";
 
     private readonly Settings _settings;
     private readonly Overlay _overlay;
@@ -53,13 +53,13 @@ public sealed partial class MenuWindow : Window
     private int _choosing = -1;
     private int _shownPage;
     private string _shownName = "";
-    private bool _building, _moving, _unsaved, _toggleKey = true, _profileKey = true, _priceKey = true, _boostKey = true;
+    private bool _building, _moving, _unsaved, _toggleKey = true, _profileKey = true, _priceKey = true, _boostKey = true, _stingerKey = true;
 
     public MenuWindow(Settings settings, Overlay overlay, BuffReader reader, ProfileStore profiles)
     {
         _profiles = profiles; _settings = settings; _overlay = overlay; _reader = reader;
         Title = "BSS Boost Overlay " + Version;
-        Width = 820; Height = 660; ResizeMode = ResizeMode.CanMinimize; WindowStyle = WindowStyle.None;
+        Width = 820; Height = 696; ResizeMode = ResizeMode.CanMinimize; WindowStyle = WindowStyle.None;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = Tile.Frozen(0x0A, 0x0B, 0x0D); FontFamily = Outlined.Bss; FontWeight = FontWeights.SemiBold; FontSize = 15;
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 44, CornerRadius = new CornerRadius(10), GlassFrameThickness = new Thickness(0, 0, 0, 1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });
@@ -95,15 +95,16 @@ public sealed partial class MenuWindow : Window
             _profileKey = Settings.TestMode || RegisterHotKey(h, HotkeyProfile, ModNoRepeat, VkF6);
             _priceKey = Settings.TestMode || RegisterHotKey(h, HotkeyPrices, ModNoRepeat, VkF10);
             _boostKey = Settings.TestMode || RegisterHotKey(h, HotkeyBoost, ModNoRepeat, VkF8);
-            if (!_toggleKey || !_profileKey || !_priceKey || !_boostKey) Build();
+            _stingerKey = Settings.TestMode || RegisterHotKey(h, HotkeyStinger, ModNoRepeat, VkF9);
+            if (!_toggleKey || !_profileKey || !_priceKey || !_boostKey || !_stingerKey) Build();
         };
         FloatingWindow.PlaceChanged += () => _unsaved = true;
         Closing += (_, _) =>
         {
             tick.Stop();
             var h = new WindowInteropHelper(this).Handle;
-            UnregisterHotKey(h, HotkeyToggle); UnregisterHotKey(h, HotkeyProfile); UnregisterHotKey(h, HotkeyPrices); UnregisterHotKey(h, HotkeyBoost);
-            Prices?.Close(); _turner.Dispose(); if (_unsaved) { _unsaved = false; _settings.Save(); _profiles.Save(_settings); }
+            UnregisterHotKey(h, HotkeyToggle); UnregisterHotKey(h, HotkeyProfile); UnregisterHotKey(h, HotkeyPrices); UnregisterHotKey(h, HotkeyBoost); UnregisterHotKey(h, HotkeyStinger);
+            Prices?.Close(); _turner.Dispose(); _overlay.AutoStinger.Dispose(); if (_unsaved) { _unsaved = false; _settings.Save(); _profiles.Save(_settings); }
         };
     }
 
@@ -117,7 +118,7 @@ public sealed partial class MenuWindow : Window
         _smileyRule = Label("", 15, FontWeights.Bold); _tileCount = new MenuText("", 14) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 6, 0) }; _liveBox = new();
 
         _move = TextButton("", ToggleMove);
-        _boost = new BigButton(this, ToggleBoost); _boostLines.Clear(); _boostList = null; _boostState = ""; _fieldPick = _fieldLive = null; _wax = _macro = null;
+        _boost = new BigButton(this, ToggleBoost); _boostLines.Clear(); _boostList = null; _boostState = ""; _fieldPick = _fieldLive = null; _wax = _macro = null; _stingerGo = null; _stingerText = null; _timerRows = null; _timerLines.Clear();
         _warnMove = TextButton("Move menu", MoveAway);
         _moveLens = TextButton("", ToggleMove);
         _warn = WarningBar();
@@ -139,8 +140,10 @@ public sealed partial class MenuWindow : Window
         AddPage(nav, IcoBoost, "Boost", BoostPage);
         AddPage(nav, IcoWax, "Wax", PuffPage);
         AddPage(nav, IcoMacro, "Macro", MacroPage);
+        AddPage(nav, IcoTimer, "Timers", TimersPage);
+        AddPage(nav, IcoStinger, "Hotbar macro", StingerPage);
         Section(nav, "ALERTS");
-        if (_settings.Blue) AddPage(nav, IcoWarn, "Incoming", IncomingPage);
+        AddPage(nav, IcoWarn, "Incoming", IncomingPage);
         AddPage(nav, IcoVoice, "Voice", VoicePage);
         AddPage(nav, IcoSmile, "Smiley", SmileyPage);
         Section(nav, "MORE");
@@ -187,17 +190,32 @@ public sealed partial class MenuWindow : Window
         page.Children.Add(top);
 
         // Alt, der kan slås til og fra, samlet ét sted.
-        var cards = new UniformGrid { Columns = _settings.Blue ? 3 : 4, Margin = new Thickness(-3) };
+        var cards = new UniformGrid { Columns = 4, Margin = new Thickness(-3) };
         foreach (var p in Powers) cards.Children.Add(PowerCard(p));
         page.Children.Add(Board("Turn on and off", cards));
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 9, 0, 9) };
-        row.Children.Add(_move); row.Children.Add(TextButton(_priceKey ? "Values (F10)" : "Values", () => ShowPrices(""))); row.Children.Add(TextButton("Calculator", ShowCalculator));
+        // Knappen alene var svær at forstå, så den har sin egen række med en forklaring, der skifter, mens man flytter.
+        var place = new DockPanel(); _move.MinWidth = 140; _move.VerticalAlignment = VerticalAlignment.Center; (_move.Parent as Panel)?.Children.Remove(_move); DockPanel.SetDock(_move, Dock.Right); place.Children.Add(_move);
+        var hand = Glyph(IcoMove, 24, Ink); hand.Margin = new Thickness(0, 0, 12, 0); DockPanel.SetDock(hand, Dock.Left); place.Children.Add(hand);
+        _moveTitle = Label("", 16, FontWeights.Bold); _moveText = Label("", 14); _moveText.TextWrapping = TextWrapping.Wrap; _moveText.Margin = new Thickness(0, 1, 10, 0);
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) }; words.Children.Add(_moveTitle); words.Children.Add(_moveText); place.Children.Add(words);
+        var moveCard = CardOf(place); moveCard.Margin = new Thickness(0, 9, 0, 0); page.Children.Add(moveCard); ShowMove();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 7, 0, 9) };
+        row.Children.Add(TextButton(_priceKey ? "Values (F10)" : "Values", () => ShowPrices(""))); row.Children.Add(TextButton("Calculator", ShowCalculator));
         page.Children.Add(row);
         page.Children.Add(_warn);
 
         _live.TextWrapping = TextWrapping.Wrap; _live.Margin = new Thickness(0, 3, 0, 1);
         page.Children.Add(Board("What I see right now", CardOf(_liveBox)));
         return Scroll(page);
+    }
+
+    private TextBlock? _moveTitle, _moveText;
+
+    private void ShowMove()
+    {
+        if (_moveTitle is null || _moveText is null) return;
+        _moveTitle.Text = _moving ? "Now drag things with your mouse" : "Move tiles and windows on your screen";
+        _moveText.Text = _moving ? "Everything with a blue frame can be dragged. Click Lock in place when you are done." : "Click Move things, drag each one to where you want it, then lock it in place.";
     }
 
     private UIElement TilesPage()
@@ -229,6 +247,7 @@ public sealed partial class MenuWindow : Window
         _tileCount.Margin = new Thickness(10, 4, 0, 0); move.Children.Add(_tileCount);
         var page = new StackPanel(); page.Children.Add(move);
         page.Children.Add(Hint("Press Move tiles and drag one tile to move only that one. Drag \"Move all\" to move the rest. Double-click a tile to put it back."));
+        page.Children.Add(Slide("Tile background", 0, 100, 5, _settings.TileBack, v => v == 0 ? "see-through" : $"{v:0}%", v => _settings.TileBack = v));
         page.Children.Add(grid);
         return PowerBoard("Tiles", page);
     }
@@ -253,13 +272,17 @@ public sealed partial class MenuWindow : Window
             _settings.Blue ? Slide("Pop Star", 100, 600, 10, _settings.PopZoom, v => $"{v:0}%", v => _settings.PopZoom = (int)v)
                 : Slide("Star Saw", 100, 600, 10, _settings.StarSawZoom, v => $"{v:0}%", v => _settings.StarSawZoom = (int)v),
             Slide("Coconut Combo", 100, 600, 10, _settings.CoconutZoom, v => $"{v:0}%", v => _settings.CoconutZoom = (int)v),
+            _settings.White ? Slide("Gummy Star", 100, 600, 10, _settings.GummyZoom, v => $"{v:0}%", v => _settings.GummyZoom = (int)v) : new Grid(),
             Slide("Stinger", 100, 600, 10, _settings.StingerZoom, v => $"{v:0}%", v => _settings.StingerZoom = (int)v),
-            Slide("Field Boost", 100, 600, 10, _settings.FieldBoostZoom, v => $"{v:0}%", v => _settings.FieldBoostZoom = (int)v));
+            Slide("Field Boost", 100, 600, 10, _settings.FieldBoostZoom, v => $"{v:0}%", v => _settings.FieldBoostZoom = (int)v),
+            Slide("Super Smoothie", 100, 600, 10, _settings.SmoothieZoom, v => $"{v:0}%", v => _settings.SmoothieZoom = (int)v),
+            Slide("Purple Potion", 100, 600, 10, _settings.PurpleZoom, v => $"{v:0}%", v => _settings.PurpleZoom = (int)v));
         Group("Boost",
             Slide("Boost window", 50, 200, 10, _settings.BoostSize, v => $"{v:0}%", v => _settings.BoostSize = v));
         Group("Trackers",
             Slide("Wax window", 50, 200, 10, _settings.WaxSize, v => $"{v:0}%", v => _settings.WaxSize = v),
-            Slide("Macro window", 50, 200, 10, _settings.MacroSize, v => $"{v:0}%", v => _settings.MacroSize = v));
+            Slide("Macro window", 50, 200, 10, _settings.MacroSize, v => $"{v:0}%", v => _settings.MacroSize = v),
+            Slide("Timers window", 50, 200, 10, _settings.TimerSize, v => $"{v:0}%", v => _settings.TimerSize = v));
         Group("Smiley",
             Slide("Smiley signal", 50, 200, 10, _settings.BannerSize, v => $"{v:0}%", v => _settings.BannerSize = v));
         page.Children.Add(More(Heading("Honey + pollen field"), _width, _height));
@@ -280,6 +303,9 @@ public sealed partial class MenuWindow : Window
         switches.Children.Add(Switch("Coconut Combo", _settings.ShowCoconut, v => _settings.ShowCoconut = v));
         switches.Children.Add(Switch("Stinger", _settings.ShowStinger, v => _settings.ShowStinger = v));
         switches.Children.Add(Switch("Field Boost", _settings.ShowFieldBoost, v => _settings.ShowFieldBoost = v));
+        switches.Children.Add(Switch("Super Smoothie", _settings.ShowSmoothie, v => _settings.ShowSmoothie = v));
+        switches.Children.Add(Switch("Purple Potion", _settings.ShowPurple, v => _settings.ShowPurple = v));
+        if (_settings.White) switches.Children.Insert(2, Switch("Gummy Star", _settings.ShowGummy, v => _settings.ShowGummy = v));
         foreach (FrameworkElement s in switches.Children) s.Margin = new Thickness(2);
         page.Children.Add(switches);
         _moveLens.HorizontalAlignment = HorizontalAlignment.Left; _moveLens.Margin = new Thickness(0, 6, 0, 0);
@@ -326,26 +352,29 @@ public sealed partial class MenuWindow : Window
         + (_reader.PickedStingers + _reader.PickedBoosts is > 0 and var n ? $" Your own picks: {n}." : "");
 
     /// <param name="seen">Til test. Ellers de ikoner, der har været i rækken for nylig.</param>
-    internal void ShowPicks(string kind, RecentIcons.Seen[]? seen = null)
+    internal void ShowPicks(string kind, RecentIcons.Seen[]? seen = null, bool every = false)
     {
         _picks.Children.Clear();
         string name = kind == RowIcons.Stinger ? "Stinger" : "Field Boost";
         double now = seen is null ? _reader.Now : seen.Length == 0 ? 0 : seen.Max(s => s.Last);
         seen ??= _reader.Recent;
-        if (seen.Length == 0) { _pickText.Text = $"I haven't seen any new icons yet. Use {name} in the game first, then come back."; return; }
-        _pickText.Text = $"Click the {name} icon. Newest first:";
+        var all = seen; var list = seen.Select(s => (Seen: s, Check: RowIcons.Check(kind, s.Icon))).ToArray();
+        if (!every) list = [.. list.Where(s => s.Check.Can).OrderByDescending(s => s.Check.Name is not null)];
+        string knows = kind == RowIcons.Boost ? $" BSS Boost Overlay already knows all {RowIcons.BuiltInBoosts.Length} fields, so you only need this if one is missing." : "";
+        _pickText.Text = list.Length == 0 ? $"I haven't seen a {name} yet. Use one in the game first, then press Pick again.{knows}" : every ? $"Click the {name} icon. Newest first:" : $"These look like a {name}. Click yours.{knows}";
         int n = 0;
-        foreach (var s in seen.Take(27))
-        {
-            var px = s.Icon.Pixels;
+        foreach (var (s, check) in list.Take(27))
+        {            var px = s.Icon.Pixels;
             var icon = System.Windows.Media.Imaging.BitmapSource.Create(RowIcon.Size, RowIcon.Size, 96, 96, PixelFormats.Bgr32, null, px, RowIcon.Size * 4);
             var image = new Image { Source = icon, Width = 46, Height = 46, Stretch = Stretch.Fill }; RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
             double ago = now - s.Last; var when = Label(ago < 3 ? "now" : ago < 60 ? $"{ago:0}s ago" : $"{ago / 60:0}m ago", 11.5, FontWeights.Bold); when.HorizontalAlignment = HorizontalAlignment.Center; when.Foreground = Tile.Frozen(0x16, 0x22, 0x2B);
             var cell = new StackPanel(); cell.Children.Add(image); cell.Children.Add(when);
+            if (check.Name is { } field) { var title = Label(field, 11.5, FontWeights.Bold); title.HorizontalAlignment = HorizontalAlignment.Center; title.Foreground = when.Foreground; cell.Children.Insert(1, title); }
             var b = new Button { Content = cell, Style = (Style)Resources["Plain"], Padding = new Thickness(2), Margin = new Thickness(0, 0, 4, 4), MinWidth = 56 };
             System.Windows.Automation.AutomationProperties.SetName(b, "Icon " + ++n);
             b.Click += (_, _) =>
             {
+                if (check.Name is { } known) { _picks.Children.Clear(); _pickText.Text = $"BSS Boost Overlay already knows {known}. You don't need to pick it."; return; }
                 bool ok = RowIcons.Add(kind, s.Icon);
                 _picks.Children.Clear();
                 if (!ok) { _pickText.Text = "That one can't be used. Press Pick and try again."; return; }
@@ -353,31 +382,46 @@ public sealed partial class MenuWindow : Window
             };
             _picks.Children.Add(b);
         }
+        if (!every && all.Length > 0) { var more = TextButton("Show every icon", () => ShowPicks(kind, all, true)); more.VerticalAlignment = VerticalAlignment.Center; _picks.Children.Add(more); }
     }
 
-    /// <summary>Blå hive: de store beskeder på skærmen, lige før Pop Star og Coconut Combo kommer.</summary>
+    /// <summary>Blå og hvid hive: de store beskeder på skærmen, lige før stjernen og Coconut Combo kommer.</summary>
     private UIElement IncomingPage()
     {
         var page = new StackPanel();
-        page.Children.Add(Switch("Pop Star incoming", _settings.SignalPop, v => _settings.SignalPop = v));
+        if (!_settings.Blue && !_settings.White)
+        {
+            page.Children.Add(Switch("Make Dark Flames at X-Flame", _settings.SignalDark, v => _settings.SignalDark = v));
+            page.Children.Add(Heading("When"));
+            page.Children.Add(Slide("X-Flame at count", 15, 24, 1, _settings.DarkAt, v => $"{v:0}/25", v => _settings.DarkAt = (int)v));
+            page.Children.Add(Slide("Size", 50, 200, 10, _settings.SignalSize, v => $"{v:0}%", v => _settings.SignalSize = v));
+            var try0 = TextButton("Show it now", () => _overlay.TestSignal()); try0.HorizontalAlignment = HorizontalAlignment.Left; try0.Margin = new Thickness(0, 6, 0, 4); page.Children.Add(try0);
+            page.Children.Add(Hint("Get your Dark Scythe ready when you see it. When it says NOW, the X-Flame is there: hit the flames with the scythe, and they turn into Dark Flames."));
+            return PowerBoard("Incoming", page);
+        }
+        page.Children.Add(_settings.White ? Switch("Gummy Star incoming", _settings.SignalGummy, v => _settings.SignalGummy = v) : Switch("Pop Star incoming", _settings.SignalPop, v => _settings.SignalPop = v));
         page.Children.Add(Switch("Coconut incoming", _settings.SignalCoconut, v => _settings.SignalCoconut = v));
         page.Children.Add(Heading("When"));
-        page.Children.Add(Slide("Pop Star at count", 15, 29, 1, _settings.VoiceIncomingAt, v => $"{v:0}/30", v => _settings.VoiceIncomingAt = (int)v));
+        if (!_settings.White) page.Children.Add(StarAt("Pop Star at count"));
         page.Children.Add(Slide("Coconut at count", 20, 39, 1, _settings.VoiceCoconutAt, v => $"{v:0}/40", v => _settings.VoiceCoconutAt = (int)v));
         page.Children.Add(Slide("Size", 50, 200, 10, _settings.SignalSize, v => $"{v:0}%", v => _settings.SignalSize = v));
         var show = TextButton("Show it now", () => _overlay.TestSignal()); show.HorizontalAlignment = HorizontalAlignment.Left; show.Margin = new Thickness(0, 6, 0, 4); page.Children.Add(show);
+        if (_settings.White) page.Children.Add(Hint("The game shows no number on Gummy Star, so BSS Boost Overlay tells you when its cooldown is over and it can come again."));
         page.Children.Add(Hint("The voice uses the same counts. Turn the voice on or off on the Voice page."));
         return PowerBoard("Incoming", page);
     }
+
+    /// <summary>Hvor højt stjernens tæller skal være. Den kommer ved 30.</summary>
+    private UIElement StarAt(string text) => Slide(text, 15, 29, 1, _settings.VoiceIncomingAt, v => $"{v:0}/30", v => _settings.VoiceIncomingAt = (int)v);
 
     private UIElement VoicePage()
     {
         var page = new StackPanel();
         page.Children.Add(Slide("Volume", 1, 100, 1, _settings.VoiceVolume, v => v <= 5 ? $"{v:0}% (almost silent)" : $"{v:0}%", v => _settings.VoiceVolume = v));
-        var hear = TextButton("Test the voice", () => _overlay.Speaker.Say(_settings.Blue ? Speaker.PopStar : Speaker.Precision)); hear.HorizontalAlignment = HorizontalAlignment.Left; hear.Margin = new Thickness(0, 5, 0, 1);
+        var hear = TextButton("Test the voice", () => _overlay.Speaker.Say(_settings.Blue ? Speaker.PopStar : _settings.White ? Speaker.GummyStar : Speaker.Precision)); hear.HorizontalAlignment = HorizontalAlignment.Left; hear.Margin = new Thickness(0, 5, 0, 1);
         page.Children.Add(hear);
         page.Children.Add(Heading("Say it when"));
-        bool blue = _settings.Blue; string star = blue ? "Pop Star" : "Scorching Star", brief = blue ? "Pop Star" : "Scorch";
+        bool blue = _settings.Blue; bool white = _settings.White; string star = blue ? "Pop Star" : white ? "Gummy Star" : "Scorching Star", brief = blue || white ? star : "Scorch"; var clips = Speaker.StarOf(_settings.Hive);
         if (!blue) page.Children.Add(Switch("Precision is about to end", _settings.VoicePrecision, v => _settings.VoicePrecision = v));
         page.Children.Add(Switch("Coconut combo incoming", _settings.VoiceCoconut, v => _settings.VoiceCoconut = v));
         page.Children.Add(Switch(brief + " incoming", _settings.VoiceIncoming, v => _settings.VoiceIncoming = v));
@@ -392,12 +436,12 @@ public sealed partial class MenuWindow : Window
         var tune = new StackPanel();
         tune.Children.Add(Slide("Warn before end", 3, 30, 1, _settings.VoiceSeconds, v => $"{v:0} sec", v => _settings.VoiceSeconds = (int)v));
         tune.Children.Add(Slide("Coconut combo at count", 20, 39, 1, _settings.VoiceCoconutAt, v => $"{v:0}/40", v => _settings.VoiceCoconutAt = (int)v));
-        tune.Children.Add(Slide(brief + " at count", 15, 29, 1, _settings.VoiceIncomingAt, v => $"{v:0}/30", v => _settings.VoiceIncomingAt = (int)v));
+        if (!white) tune.Children.Add(StarAt(brief + " at count"));
         var tries = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 6, 0, 0) };
         if (!blue) tries.Children.Add(TextButton("Test Precision", () => _overlay.Speaker.Say(Speaker.Precision)));
         tries.Children.Add(TextButton("Test Coconut", () => _overlay.Speaker.Say(Speaker.CoconutIncoming)));
-        tries.Children.Add(TextButton("Test incoming", () => _overlay.Speaker.Say(blue ? Speaker.PopIncoming : Speaker.StarIncoming)));
-        tries.Children.Add(TextButton("Test " + star, () => _overlay.Speaker.Say(blue ? Speaker.PopStar : Speaker.Star)));
+        tries.Children.Add(TextButton("Test incoming", () => _overlay.Speaker.Say(clips.Comes)));
+        tries.Children.Add(TextButton("Test " + star, () => _overlay.Speaker.Say(clips.Begins)));
         var more = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 6, 0, 0) };
         more.Children.Add(TextButton("Test Bubble Bombs", () => _overlay.Speaker.Say(Speaker.Bombs)));
         more.Children.Add(TextButton("Test Diamond Drain", () => _overlay.Speaker.Say(Speaker.Drain)));
@@ -450,6 +494,7 @@ public sealed partial class MenuWindow : Window
     {
         var page = new StackPanel();
         page.Children.Add(Switch("Only when a Smiley is on the field", _settings.SmileyOnField, v => _settings.SmileyOnField = v));
+        if (_settings.White) page.Children.Add(Switch("Only while Gummy Star is active", _settings.SmileyGummyStar, v => _settings.SmileyGummyStar = v));
         if (_settings.Blue) page.Children.Add(Switch("Only while Pop Star is active", _settings.SmileyPopStar, v => _settings.SmileyPopStar = v));
         var seen = new StackPanel { Orientation = Orientation.Horizontal }; (_fieldNow.Parent as Panel)?.Children.Remove(_fieldNow);
         seen.Children.Add(new Image { Source = SmileyWindow.Picture(), Width = 26, Height = 26, Margin = new Thickness(0, 0, 9, 0) }); _fieldNow.VerticalAlignment = VerticalAlignment.Center; seen.Children.Add(_fieldNow);
@@ -467,7 +512,7 @@ public sealed partial class MenuWindow : Window
         if (!_settings.Blue) needs.Children.Add(Slide("Precision", 0, 10, 1, _settings.SmileyPrecision, Need, v => _settings.SmileyPrecision = (int)v));
         needs.Children.Add(Slide("Focus", 0, 10, 1, _settings.SmileyFocus, Need, v => _settings.SmileyFocus = (int)v));
         if (_settings.Blue) needs.Children.Add(Slide("Blue Boost", 0, 10, 1, _settings.SmileyBlueBoost, Need, v => _settings.SmileyBlueBoost = (int)v));
-        needs.Children.Add(Slide(_settings.Blue ? "Pop count" : "Scorch count", 0, 30, 1, _settings.SmileyScorch, v => v == 0 ? "off" : $"{v:0}+", v => _settings.SmileyScorch = (int)v));
+        if (!_settings.White) needs.Children.Add(Slide(_settings.Blue ? "Pop count" : "Scorch count", 0, 30, 1, _settings.SmileyScorch, v => v == 0 ? "off" : $"{v:0}+", v => _settings.SmileyScorch = (int)v));
         var ownBox = needs;
 
         var modes = new UniformGrid { Columns = 2, Margin = new Thickness(-2, 0, -2, 2) };
@@ -487,7 +532,7 @@ public sealed partial class MenuWindow : Window
         page.Children.Add(autoBox); page.Children.Add(ownBox);
         _smileyRule.TextWrapping = TextWrapping.Wrap; _smileyRule.Margin = new Thickness(0, 3, 0, 1);
         page.Children.Add(CardOf(_smileyRule));
-        page.Children.Add(More(Heading("Light up by"), modes, Hint(_settings.Blue ? "Counts Inspire, Baby Love, Blue Boost, Balloon Aura, Bear Morph, Pollen Mark and Pop Star, on blue flowers. Pop Star can grow to x4.5, but it is always counted as x2." : "Counts Inspire, Baby Love, Red Boost, Flame Heat, Bear Morph, Pollen Mark and Scorching Star, on red flowers. The star can grow to x5, but it is always counted as x2.")));
+        page.Children.Add(More(Heading("Light up by"), modes, Hint(_settings.Blue ? "Counts Inspire, Baby Love, Blue Boost, Balloon Aura, Bear Morph, Pollen Mark and Pop Star, on blue flowers. Pop Star can grow to x4.5, but it is always counted as x2." : _settings.White ? "Counts Inspire, Baby Love, White Boost, Balloon Aura, Bear Morph and Pollen Mark, on white flowers. Gummy Star can grow to x2, but it is not counted, because the game does not show how big it is." : "Counts Inspire, Baby Love, Red Boost, Flame Heat, Bear Morph, Pollen Mark and Scorching Star, on red flowers. The star can grow to x5, but it is always counted as x2.")));
         return PowerBoard("Smiley", page);
     }
 
@@ -608,7 +653,7 @@ public sealed partial class MenuWindow : Window
         look.Children.Add(Slide("Turn orange on at", 0, 50, 5, _settings.WarnPercent, v => v == 0 ? "never" : $"{v:0}%", v => _settings.WarnPercent = v));
         var reset = TextButton("Put everything back in place", () => { _overlay.ResetPlaces(); Prices?.Close(); _settings.PriceLeft = _settings.PriceTop = null; Changed(); });
         reset.HorizontalAlignment = HorizontalAlignment.Left; reset.Margin = new Thickness(0, 6, 0, 0);
-        page.Children.Add(More(Heading("Tiles"), look, Heading("Hive"), HivePicker(), Switch("Ask red or blue when BSS Boost Overlay opens", _settings.AskHive, v => _settings.AskHive = v), Heading("More"), Switch("Hide tiles when the buff is not active", _settings.HideInactive, v => _settings.HideInactive = v), reset, Heading("How 45° turn works"), Hint("Each time you press your key, BSS Boost Overlay presses the game's own camera key once. It only works while Roblox is in front. Everything else in BSS Boost Overlay only reads the screen."), Heading("Made with"), MadeWith()));
+        page.Children.Add(More(Heading("Tiles"), look, Heading("Hive"), HivePicker(), Switch("Ask for my hive when BSS Boost Overlay opens", _settings.AskHive, v => _settings.AskHive = v), Heading("More"), Switch("Hide tiles when the buff is not active", _settings.HideInactive, v => _settings.HideInactive = v), reset, Heading("How 45° turn works"), Hint("Each time you press your key, BSS Boost Overlay presses the game's own camera key once. It only works while Roblox is in front. Hotbar macro is the only other part that presses a key. Everything else in BSS Boost Overlay only reads the screen."), Heading("Made with"), MadeWith()));
         return Board("Miscellaneous", Scroll(page));
     }
 
@@ -635,12 +680,12 @@ public sealed partial class MenuWindow : Window
 
     private Grid _root = null!;
 
-    // ---------- Rød eller blå hive ----------
+    // ---------- Rød, blå eller hvid hive ----------
 
     private bool _picking;
     private Button? _moveTiles;
 
-    /// <summary>Viser valget mellem rød og blå hive. Imens kører fliserne videre med den, man brugte sidst.</summary>
+    /// <summary>Viser valget mellem rød, blå og hvid hive. Imens kører fliserne videre med den, man brugte sidst.</summary>
     internal void AskHive() { _picking = true; Build(); }
 
     internal void PickHive(string hive)
@@ -649,8 +694,8 @@ public sealed partial class MenuWindow : Window
         Theme.Use(_settings); _overlay.PlaceAll(); Build();
     }
 
-    private static string HiveIcon(string hive) => hive == Catalog.Blue ? "pop" : "scorch";
-    private static string HiveTitle(string hive) => hive == Catalog.Blue ? "Blue hive" : "Red hive";
+    private static string HiveIcon(string hive) => hive == Catalog.Blue ? "pop" : hive == Catalog.White ? "gummy" : "scorch";
+    private static string HiveTitle(string hive) => hive == Catalog.Blue ? "Blue hive" : hive == Catalog.White ? "White hive" : "Red hive";
 
     private static StackPanel HiveName(string hive, double size)
     {
@@ -674,11 +719,11 @@ public sealed partial class MenuWindow : Window
         return image;
     }
 
-    /// <summary>De to små felter i Miscellaneous.</summary>
+    /// <summary>De tre små felter i Miscellaneous.</summary>
     private UIElement HivePicker()
     {
-        var grid = new UniformGrid { Columns = 2, Margin = new Thickness(-2, 0, -2, 0) };
-        foreach (string hive in new[] { Catalog.Red, Catalog.Blue })
+        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-2, 0, -2, 0) };
+        foreach (string hive in Catalog.Hives)
         {
             var box = new RadioButton { Content = HiveName(hive, 26), GroupName = "hive", IsChecked = _settings.Hive == hive, Style = (Style)Resources["Choice"], Margin = new Thickness(2) };
             System.Windows.Automation.AutomationProperties.SetName(box, "Use " + HiveTitle(hive));
@@ -689,19 +734,19 @@ public sealed partial class MenuWindow : Window
         return all;
     }
 
-    /// <summary>Det første, man ser: to store kort. Et klik, og menuen kommer frem.</summary>
+    /// <summary>Det første, man ser: tre store kort. Et klik, og menuen kommer frem.</summary>
     private UIElement HiveScreen()
     {
         var cards = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-        foreach (string hive in new[] { Catalog.Red, Catalog.Blue })
+        foreach (string hive in Catalog.Hives)
         {
-            bool last = _settings.Hive == hive; var colors = Theme.All.First(t => t.Id == hive);
+            bool last = _settings.Hive == hive; var colors = Theme.All.First(t => t.Id == (hive == Catalog.White ? Plain.White : hive));
             var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            stack.Children.Add(HiveLogo(hive, 156));
+            stack.Children.Add(HiveLogo(hive, 144));
             stack.Children.Add(new MenuText(HiveTitle(hive), 34, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) });
             stack.Children.Add(new MenuText(last ? "Last used" : " ", 16) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
             // Enter og Esc tager den, man brugte sidst.
-            var card = new Button { Content = stack, Style = (Style)Resources["Big"], Width = 270, Height = 300, Margin = new Thickness(13, 0, 13, 0), IsDefault = last, IsCancel = last, Background = new SolidColorBrush(Theme.Parse(last ? colors.Card : colors.Board)) };
+            var card = new Button { Content = stack, Style = (Style)Resources["Big"], Width = 236, Height = 290, Margin = new Thickness(9, 0, 9, 0), IsDefault = last, IsCancel = last, Background = new SolidColorBrush(Theme.Parse(last ? colors.Card : colors.Board)) };
             System.Windows.Automation.AutomationProperties.SetName(card, "Pick " + HiveTitle(hive));
             card.Click += (_, _) => PickHive(hive);
             cards.Children.Add(card);
@@ -847,7 +892,7 @@ public sealed partial class MenuWindow : Window
     private UIElement MadeWith()
     {
         var page = new StackPanel();
-        var by = Label("Based on Apollo v2.7.2 by ApolloBSS (GPL-3.0), adapted as BSS Boost Overlay. Item pictures and help photos: drawn for Apollo. The bees and items in the backgrounds are pictures from Bee Swarm Simulator by Onett, found through the community wikis. BSS Boost Overlay is a fan project and is not made by or linked to Onett or Roblox. AI sharpening: Real-ESRGAN by Xintao Wang. Font: Overpass by The Overpass Project Authors, made 13% narrower. Values window: Microsoft Edge WebView2, showing bssmvalues.com.", 14); by.TextWrapping = TextWrapping.Wrap; by.Margin = new Thickness(0, 3, 0, 1);
+        var by = Label("Based on Apollo v3.0 by ApolloBSS (GPL-3.0), adapted as BSS Boost Overlay. Item pictures and help photos: drawn for Apollo. The bees and items in the backgrounds are pictures from Bee Swarm Simulator by Onett, found through the community wikis. BSS Boost Overlay is a fan project and is not made by or linked to Onett or Roblox. AI sharpening: Real-ESRGAN by Xintao Wang. Font: Overpass by The Overpass Project Authors, made 13% narrower. Values window: Microsoft Edge WebView2, showing bssmvalues.com.", 14); by.TextWrapping = TextWrapping.Wrap; by.Margin = new Thickness(0, 3, 0, 1);
         page.Children.Add(CardOf(by));
         var licenses = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 6, 0, 0) };
         licenses.Children.Add(TextButton("AI license", () => ShowText("Real-ESRGAN license", License)));
@@ -885,9 +930,10 @@ public sealed partial class MenuWindow : Window
         int total = tiles.Count, on = tiles.Count(id => !_settings.Hidden.Contains(id));
         _tileCount.Text = $"{on} of {total} are on";
         _move.Content = _moving ? "Lock in place" : "Move things";
-        if (_moveTiles is not null) _moveTiles.Content = _moving ? "Lock in place" : "Move tiles";
+        ShowMove(); if (_moveTiles is not null) _moveTiles.Content = _moving ? "Lock in place" : "Move tiles";
         _moveLens.Content = _moving ? "Lock in place" : "Move zoom windows";
         _turner.Use(_settings.TurnLeftKey, _settings.TurnRightKey); ShowTurnKeys();
+        _overlay.AutoStinger.Use(_settings.AutoStingerSlot, _settings.AutoStingerEvery);
         _note.Text = "v" + Version;
         foreach (var p in Powers)
         {
@@ -934,7 +980,7 @@ public sealed partial class MenuWindow : Window
         if (_turnText is not null && _choosing < 0 && _turner.Taken && _settings.TurnLeftKey + _settings.TurnRightKey > 0) _turnText.Text = "Another program is using one of your keys. Pick another.";
         _overlay.WatchField = _shownName == "Smiley" && WindowState != WindowState.Minimized;
         _fieldNow.Text = !_settings.SmileyOnField ? "The signal does not look for a Smiley" : _settings.Demo ? "Demo: pretends there is one" : !_reader.RobloxFound ? "Waiting for Roblox" : _reader.SmileyOnField ? "I see a Smiley right now" : "No Smiley right now";
-        ShowBoost(); ShowFields(); _wax?.Show(); _macro?.Show();
+        ShowStinger(); ShowBoost(); ShowFields(); _wax?.Show(); _macro?.Show(); ShowTimers();
         var boost = PollenBoost.Parts(snap);
         _boostNow.Text = "Right now: " + PollenBoost.Text(PollenBoost.Total(boost)) + (boost.Count > 0 ? "  =  " + string.Join("  ·  ", boost.Select(p => p.Label + " " + PollenBoost.Text(p.Times))) : "");
         _live.Text = _reader.RobloxFound ? "None of the buffs I know are active." : "Open Bee Swarm Simulator and keep the window visible.";
@@ -952,7 +998,7 @@ public sealed partial class MenuWindow : Window
     {
         if (_chips.TryGetValue(b.Id, out var known)) return known;
         var text = Label("", 14.5, FontWeights.Bold); text.VerticalAlignment = VerticalAlignment.Center; text.Margin = new Thickness(8, 3, 0, 0);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Width = _settings.Blue ? 236 : 182, Margin = new Thickness(0, 3, 0, 3) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Width = _settings.Blue || _settings.White ? 236 : 182, Margin = new Thickness(0, 3, 0, 3) };
         row.Children.Add(IconImage(b.Id, 22)); row.Children.Add(text);
         return _chips[b.Id] = (row, text);
     }
@@ -976,7 +1022,7 @@ public sealed partial class MenuWindow : Window
     {
         if (msg != WmHotkey) return IntPtr.Zero;
         handled = true;
-        if (w.ToInt32() == HotkeyProfile) NextProfile(); else if (w.ToInt32() == HotkeyPrices) TogglePrices(); else if (w.ToInt32() == HotkeyBoost) ToggleBoost(); else ToggleTiles();
+        if (w.ToInt32() == HotkeyProfile) NextProfile(); else if (w.ToInt32() == HotkeyPrices) TogglePrices(); else if (w.ToInt32() == HotkeyBoost) ToggleBoost(); else if (w.ToInt32() == HotkeyStinger) ToggleStinger(); else ToggleTiles();
         return IntPtr.Zero;
     }
 
@@ -1004,7 +1050,8 @@ public sealed partial class MenuWindow : Window
         new("Boost", IcoBoost, "Boost window", "On screen", "Show it on screen", () => _settings.ShowBoost, v => _settings.ShowBoost = v),
         new("Wax", IcoWax, "Counts wax", "Counting", "Count my waxes", () => _settings.TrackWax, v => _settings.TrackWax = v),
         new("Macro", IcoMacro, "Counts items", "Counting", "Count my items", () => _settings.TrackMacro, v => _settings.TrackMacro = v),
-        .. _settings.Blue ? new Power[] { new("Incoming", IcoWarn, "Pop Star, Coconut", "On screen", "Show incoming on screen", () => _settings.ShowIncoming, v => _settings.ShowIncoming = v) } : [],
+        new("Timers", IcoTimer, "Dispensers", "On screen", "Show the timers", () => _settings.ShowTimers, v => _settings.ShowTimers = v),
+        new("Incoming", IcoWarn, _settings.Blue || _settings.White ? "Star, Coconut" : "Dark Flames", "On screen", "Show incoming on screen", () => _settings.ShowIncoming, v => _settings.ShowIncoming = v),
         new("Voice", IcoVoice, "Talks to you", "Voice", "Use the voice", () => _settings.Voice, v => _settings.Voice = v),
         new("Smiley", IcoSmile, "Take it now", "Signal", "Show \"TAKE SMILEY NOW\" on screen", () => _settings.ShowSmiley, v => _settings.ShowSmiley = v),
         new("Demo", IcoPlay, "Fake numbers", "Demo", "Demo", () => _settings.Demo, v => _settings.Demo = v),

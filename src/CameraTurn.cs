@@ -9,7 +9,7 @@ namespace BssOverlay;
 
 /// <summary>
 /// 45° turn: brugeren vælger to taster, og hver gang han trykker på en af dem, trykker BSS Boost Overlay komma eller punktum i spillet.
-/// Ét tryk giver ét tryk. Den gør aldrig noget af sig selv og kun, når Roblox er det forreste vindue.
+/// Ét tryk giver ét tryk. Den her del gør aldrig noget af sig selv og kun, når Roblox er det forreste vindue. Det eneste, der trykker af sig selv, er StingerMacro.cs.
 /// Der er ingen lytter på hele tastaturet: Windows giver kun besked om netop de valgte taster, og kun mens spillet er fremme.
 /// </summary>
 public sealed class CameraTurn : IDisposable
@@ -50,7 +50,7 @@ public sealed class CameraTurn : IDisposable
         var k = KeyInterop.KeyFromVirtualKey(key);
         if (key is 1 or 2) return "Left and right click can't be used.";
         if (k is Key.W or Key.A or Key.S or Key.D or Key.Space or Key.E or Key.Enter or Key.Tab or Key.Escape or Key.Oem2 || key is >= 0x30 and <= 0x39) return "Bee Swarm uses that one. Pick another.";
-        if (k is Key.F6 or Key.F7 or Key.F8 or Key.F10) return "BSS Boost Overlay uses that one. Pick another.";
+        if (k is Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10) return "BSS Boost Overlay uses that one. Pick another.";
         if (k is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin or Key.System or Key.CapsLock or Key.F4 or Key.F12 || key is >= 0x10 and <= 0x12) return "That one can't be used. Pick another.";
         return key is > 0 and < 0xFF && (IsMouse(key) || k != Key.None) ? null : "That one can't be used. Pick another.";
     }
@@ -117,8 +117,9 @@ public sealed class CameraTurn : IDisposable
 
     public void Dispose() { _stop = true; _thread.Join(600); }
 
-    private static IntPtr _known; private static bool _isRoblox;
-    private static bool RobloxInFront()
+    // Hver tråd har sin egen, for både 45° turn og Hotbar macro spørger.
+    [ThreadStatic] private static IntPtr _known; [ThreadStatic] private static bool _isRoblox;
+    internal static bool RobloxInFront()
     {
         var h = ScreenGrab.Foreground(); if (h == IntPtr.Zero) return false;
         if (h != _known) { _isRoblox = ScreenGrab.IsRoblox(h); _known = h; }

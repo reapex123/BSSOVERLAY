@@ -32,14 +32,22 @@ public sealed class MessageBars
     }
 
     // Målt i spillet: fra 355 til 16 pixels fra højre kant. Rettes til, så snart en tydelig bjælke viser noget andet.
-    private int _left = -355, _right = -16;
+    private const int UsualLeft = -355, UsualRight = -16, MostVotes = 40;
+    private int _left = UsualLeft, _right = UsualRight;
     private readonly Dictionary<(int L, int R), int> _votes = [];
 
     /// <summary>Bjælkerne fra øverst til nederst. To, der glider hen over hinanden, springes over, til de er kommet fra hinanden.</summary>
     public List<Bar> Find(PixelImage img)
     {
         Learn(img);
-        var found = new List<Bar>(); int l = img.Width + _left, r = img.Width + _right;
+        var found = Find(img, _left, _right);
+        // Er der ingen dér, hvor de plejer at være, ses der også efter på den plads, spillet normalt bruger.
+        return found.Count == 0 && (_left, _right) != (UsualLeft, UsualRight) ? Find(img, UsualLeft, UsualRight) : found;
+    }
+
+    private static List<Bar> Find(PixelImage img, int fromLeft, int fromRight)
+    {
+        var found = new List<Bar>(); int l = img.Width + fromLeft, r = img.Width + fromRight;
         if (l < 0 || r > img.Width || r - l < MinWidth) return found;
         for (int y = 0; y < img.Height; y++)
         {
@@ -118,10 +126,11 @@ public sealed class MessageBars
     private static bool Free(PixelImage img, int l, int r, int y, int color) =>
         (l >= 5 && RoundCut.Diff(img.Data[y * img.Width + l - 5] & 0xFFFFFF, color) > 18) || (r + 4 < img.Width && RoundCut.Diff(img.Data[y * img.Width + r + 4] & 0xFFFFFF, color) > 18);
 
-    /// <summary>En helt klar bjælke har linjer uden bogstaver. De viser, hvor kanterne er.</summary>
+    /// <summary>En helt klar bjælke har linjer uden bogstaver. De viser, hvor kanterne er. En væg eller himlen kan også have lige kanter, men den er
+    /// højere end en bjælke, og den må aldrig få så mange stemmer, at de rigtige beskeder ikke kan nå at indhente den.</summary>
     private void Learn(PixelImage img)
     {
-        int w = img.Width;
+        int w = img.Width; (int L, int R) run = default; int since = 0, last = -9;
         for (int y = 0; y < img.Height; y += 2)
             for (int x = w - 5; x >= w - 40; x--)
             {
@@ -130,13 +139,24 @@ public sealed class MessageBars
                 if (Same(x + 3)) break; // farven fortsætter ud mod kanten, så det er ikke en bjælke
                 int left = x; while (left > 0 && Same(left - 1)) left--;
                 if (x + 1 - left < MinWidth || left == 0) break;
-                var key = (left - w, x + 1 - w); int n = _votes[key] = _votes.GetValueOrDefault(key) + 1;
-                if (n >= 6 && n >= _votes.GetValueOrDefault((_left, _right)) + 3) (_left, _right) = key;
-                if (_votes.Count > 200) _votes.Clear();
+                var key = (left - w, x + 1 - w); if (key != run || y - last > 2) { Vote(); (run, since) = (key, y); } last = y;
                 break;
 
                 bool Same(int at) => at >= 0 && at < w && RoundCut.Diff(img.Data[y * w + at] & 0xFFFFFF, color) <= 22;
             }
+        Vote();
+
+        void Vote()
+        {
+            if (last < 0 || last - since > MaxHeight) return;
+            var key = run;
+            for (int i = since; i <= last; i += 2)
+            {
+                int n = _votes[key] = Math.Min(MostVotes, _votes.GetValueOrDefault(key) + 1);
+                foreach (var other in _votes.Keys.ToArray()) if (other != key && --_votes[other] <= 0) _votes.Remove(other);
+                if (n >= 6 && n >= _votes.GetValueOrDefault((_left, _right)) + 3) (_left, _right) = key;
+            }
+        }
     }
 }
 /// <summary>Læser teksten i en bjælke med den tekstgenkendelse, der følger med Windows. Intet sendes nogen steder hen.</summary>
@@ -156,7 +176,8 @@ public sealed class BarText
     }
 
     /// <param name="scale">Hvor meget teksten forstørres. To forskellige størrelser giver to uafhængige bud på det samme.</param>
-    public string Read(PixelImage img, Bar bar, int scale = 3)
+    /// <param name="floor">Alt mørkere end det her er bund. Bruges, når skriften er helt hvid, og det bagved skinner igennem.</param>
+    public string Read(PixelImage img, Bar bar, int scale = 3, int floor = 0)
     {
         if (_engine is null) return "";
         const int pad = 8; int w = bar.Right - bar.Left, h = bar.Height, bw = (w + 2 * pad) * scale, bh = (h + 2 * pad) * scale;
@@ -169,7 +190,7 @@ public sealed class BarText
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
-                var p = img[bar.Left + x, bar.Top + y]; float v = Math.Max(0, Math.Min(p.R, Math.Min(p.G, p.B)) - (first + (last - first) * x / w));
+                var p = img[bar.Left + x, bar.Top + y]; float v = floor > 0 ? Math.Clamp((Math.Min(p.R, Math.Min(p.G, p.B)) - floor) * 255f / (225 - floor), 0, 255) : Math.Max(0, Math.Min(p.R, Math.Min(p.G, p.B)) - (first + (last - first) * x / w));
                 ink[(y + pad) * stride + x + pad] = v; top = Math.Max(top, v);
             }
         if (top < 40) return "";

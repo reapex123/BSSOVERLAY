@@ -17,17 +17,20 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AssemblyName>BSS Boost Overlay</AssemblyName>
     <RootNamespace>BssOverlay</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>BSS Boost Overlay</Product>
-    <Description>BSS Boost Overlay - overlay for Bee Swarm Simulator, adapted from Apollo v2.7.2</Description>
+    <Description>BSS Boost Overlay - overlay for Bee Swarm Simulator, adapted from Apollo v3.0</Description>
     <Copyright>BSS Boost Overlay (adapted from Apollo by ApolloBSS, GPL-3.0)</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- Udgaven til andre: ingen testkommandoer, ingen fejlsøgningsdata og ingen stier fra min pc. Test bygges med -p:Dev=1. -->
+    <DefineConstants Condition="'$(Dev)' == '1'">$(DefineConstants);DEV</DefineConstants>
     <DebugType>none</DebugType><Deterministic>true</Deterministic><PathMap>$(MSBuildProjectDirectory)=/bss-boost-overlay</PathMap>
     <StartupHookSupport>false</StartupHookSupport><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- WPF0001: ThemeMode er markeret som eksperimentel. WFO0003: DPI styres af manifestet. -->
     <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Dev)' != '1'"><Compile Remove="DevTests.cs" /></ItemGroup>
   <ItemGroup>
     <!-- Viser BSS Values i prisvinduet. Selve browseren (Edge WebView2) er en del af Windows. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4443.33]" />

@@ -353,6 +353,8 @@ public static class RoundCut
 {
     /// <summary>Cirklens midte og radius inde i udsnittet (<see cref="CounterRow.Area"/>), i spillets pixels. Målt på 16 optagelser.</summary>
     private const double CenterX = 20.0, CenterY = 20.25, Radius = 17.5, Outline = 1.45;
+    /// <summary>Tallet slutter altid her. Alt længere til højre er spillet.</summary>
+    private const int NumberEnds = 39;
 
     internal static int Diff(int p, int q) => p == q ? 0 : Math.Abs((p & 255) - (q & 255)) + Math.Abs(((p >> 8) & 255) - ((q >> 8) & 255)) + Math.Abs(((p >> 16) & 255) - ((q >> 16) & 255));
 
@@ -376,13 +378,15 @@ public static class RoundCut
     public static void Apply(ZoomPicture small, int[] big, int scale)
     {
         // Tallet stikker lidt ud over cirklen nederst til højre. Det skal med i sin helhed, med den sorte kant.
-        var digits = new List<(double X, double Y)>();
-        foreach (var g in DigitReader.Glyphs(PixelImage.Of(small.Width, small.Height, small.Pixels), 9, 19, small.Width - 9, small.Height - 19))
-            if (g.Height is >= 10 and <= 14 && g.Width is >= 2 and <= 11)
-                for (int y = 0; y < g.Height; y++)
-                    for (int x = 0; x < g.Width; x++)
-                        if (g.Pixels[x, y] > 0) digits.Add((9 + g.Left + x + 0.5, 19 + g.Top + y + 0.5));
-
+        // Det er kun tallets egne pixels, der må stikke ud. Ellers kommer der bidder af spillet med, fx en hvid blomst lige ved siden af.
+        var digits = new List<(double X, double Y)>(); var ink = new List<(int X, int Y)>(); var img = PixelImage.Of(small.Width, small.Height, small.Pixels);
+        if (CircleDigits.Read(img, 3, 3, ink) is not null) foreach (var (x, y) in ink) digits.Add((x + 0.5, y + 0.5));
+        else
+            foreach (var g in DigitReader.Glyphs(img, 9, 19, small.Width - 9, small.Height - 19))
+                if (g.Height is >= 10 and <= 14 && g.Width is >= 2 and <= 11 && 9 + g.Left + g.Width <= NumberEnds)
+                    for (int y = 0; y < g.Height; y++)
+                        for (int x = 0; x < g.Width; x++)
+                            if (g.Pixels[x, y] > 0) digits.Add((9 + g.Left + x + 0.5, 19 + g.Top + y + 0.5));
         int w = small.Width * scale, h = small.Height * scale;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)

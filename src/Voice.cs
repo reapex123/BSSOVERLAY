@@ -7,14 +7,17 @@ using System.Threading;
 namespace BssOverlay;
 
 /// <summary>
-/// Afspiller de indbyggede stemmeklip (Google Oversæt-stemmen; dem til blå hive er Windows' egen). Der bruges ikke internet. Klippene ligger i hukommelsen og afspilles
+/// Afspiller de indbyggede stemmeklip (Google Oversæt-stemmen; dem til blå og hvid hive er Windows' egen). Der bruges ikke internet. Klippene ligger i hukommelsen og afspilles
 /// på den højttaler, Windows bruger lige nu, så det virker også, når man skifter headset, mens BSS Boost Overlay er åben.
 /// </summary>
 public sealed class Speaker(Settings settings)
 {
     public const string Precision = "precision", Star = "scorch", StarEnding = "scorch_end", StarIncoming = "scorch_incoming", CoconutIncoming = "coconut_incoming",
-        PopStar = "pop", PopEnding = "pop_end", PopIncoming = "pop_incoming", Bombs = "bombs", Drain = "drain", AuraFull = "aura";
-    public static readonly string[] All = [Precision, Star, StarEnding, StarIncoming, CoconutIncoming, PopStar, PopEnding, PopIncoming, Bombs, Drain, AuraFull];
+        PopStar = "pop", PopEnding = "pop_end", PopIncoming = "pop_incoming", Bombs = "bombs", Drain = "drain", AuraFull = "aura",
+        GummyStar = "gummy", GummyEnding = "gummy_end", GummyIncoming = "gummy_incoming";
+    /// <summary>De tre beskeder om hivens egen stjerne: den starter, den er ved at slutte, og den er lige ved at komme.</summary>
+    public static (string Begins, string Ends, string Comes) StarOf(string hive) => hive == Catalog.Blue ? (PopStar, PopEnding, PopIncoming) : hive == Catalog.White ? (GummyStar, GummyEnding, GummyIncoming) : (Star, StarEnding, StarIncoming);
+    public static readonly string[] All = [Precision, Star, StarEnding, StarIncoming, CoconutIncoming, PopStar, PopEnding, PopIncoming, Bombs, Drain, AuraFull, GummyStar, GummyEnding, GummyIncoming];
 
     private readonly BlockingCollection<(string Clip, long At)> _line = [];
     private Thread? _thread;
@@ -81,20 +84,21 @@ public sealed class Announcer(Settings settings, Action<string> speak)
         else if (_precisionEnd.Gone(now) || (p.Active && p.Timed && p.Seconds > settings.VoiceSeconds + 0.5)) _repeatAt = double.PositiveInfinity;
         else if (p.Active && now >= _repeatAt) { _repeatAt = now + RepeatEvery; if (settings.VoicePrecision && settings.VoicePrecisionRepeat) say(Speaker.Precision); }
 
-        bool blue = settings.Blue; var def = blue ? Catalog.PopStar : Catalog.Star;
+        if (_coconut.Reached(snap.Counters.GetValueOrDefault("coconut"), settings.VoiceCoconutAt, true, now) && settings.VoiceCoconut) say(Speaker.CoconutIncoming);
+        var def = Catalog.StarOf(settings.Hive); var (begins, ends, comes) = Speaker.StarOf(settings.Hive);
         var star = snap[def];
         if (star.Active)
         {
             // Kun når vi har set den begynde. Var den der allerede, da programmet åbnede, er den ikke lige startet.
-            if (!_starOn && now - _starSeen > 3 && star.Timed && star.Seconds > def.Duration - 5 && settings.VoiceStar) say(blue ? Speaker.PopStar : Speaker.Star);
+            if (!_starOn && now - _starSeen > 3 && star.Timed && star.Seconds > def.Duration - 5 && settings.VoiceStar) say(begins);
             _starSeen = now;
         }
         _starOn = star.Active;
-        if (_starEnd.Reached(star, settings.VoiceSeconds, now) && settings.VoiceStarEnding) say(blue ? Speaker.PopEnding : Speaker.StarEnding);
-        // Tælleren er tæt på de 30, der starter Scorching Star, eller de 40, der giver en Coconut Combo.
-        if (_scorch.Reached(snap.Counters.GetValueOrDefault(Catalog.StarCount(settings.Hive)), settings.VoiceIncomingAt, !star.Active, now) && settings.VoiceIncoming) say(blue ? Speaker.PopIncoming : Speaker.StarIncoming);
-        if (_coconut.Reached(snap.Counters.GetValueOrDefault("coconut"), settings.VoiceCoconutAt, true, now) && settings.VoiceCoconut) say(Speaker.CoconutIncoming);
-        if (!blue) return;
+        if (_starEnd.Reached(star, settings.VoiceSeconds, now) && settings.VoiceStarEnding) say(ends);
+        // Tælleren er tæt på de 30, der starter Scorching Star og Pop Star. Gummy Star har intet tal: den er på vej, når cirklen lyser igen efter pausen.
+        int? count = snap.Counters.GetValueOrDefault(Catalog.StarCount(settings.Hive)); if (settings.White && star.Active) count = 0; // så den kan siges igen næste gang
+        if (_scorch.Reached(count, settings.IncomingAt, !star.Active, now) && settings.VoiceIncoming) say(comes);
+        if (!settings.Blue) return;
         if (_bombs.Reached(snap.Counters.GetValueOrDefault("bubblebombs"), 25 - Before, true, now) && settings.VoiceBombs) say(Speaker.Bombs);
         if (_drain.Reached(snap.Counters.GetValueOrDefault("drain"), 30 - Before, true, now) && settings.VoiceDrain) say(Speaker.Drain);
         // Ikonet kan blinke, når man går ud og ind af en ballon. Så siges det ikke igen med det samme.
