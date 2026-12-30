@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles><IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Målt: med PGO brugte .NET ca. 35 % af en kerne det første minut på at oversætte koden igen og igen. -->
+    <TieredPGO>false</TieredPGO>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AssemblyName>BSS Boost Overlay</AssemblyName>
+    <RootNamespace>BssOverlay</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>BSS Boost Overlay</Product>
+    <Description>BSS Boost Overlay - overlay for Bee Swarm Simulator, adapted from Apollo v2.7.2</Description>
+    <Copyright>BSS Boost Overlay (adapted from Apollo by ApolloBSS, GPL-3.0)</Copyright>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <DebugType>none</DebugType><Deterministic>true</Deterministic><PathMap>$(MSBuildProjectDirectory)=/bss-boost-overlay</PathMap>
+    <StartupHookSupport>false</StartupHookSupport><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- WPF0001: ThemeMode er markeret som eksperimentel. WFO0003: DPI styres af manifestet. -->
+    <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Viser BSS Values i prisvinduet. Selve browseren (Edge WebView2) er en del af Windows. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4443.33]" />
+    <EmbeddedResource Include="model\webview2-license.txt" LogicalName="webview2_license" />
+    <EmbeddedResource Include="icons\*.png" LogicalName="%(Filename)" />
+    <EmbeddedResource Include="icons-big\*.png" LogicalName="big_%(Filename)" />
+    <EmbeddedResource Include="scene\*.png" LogicalName="scene_%(Filename)" />
+    <EmbeddedResource Include="items\*.png" LogicalName="item_%(Filename)" />
+    <EmbeddedResource Include="bees\*.png" LogicalName="bee_%(Filename)" />
+    <EmbeddedResource Include="icons-row\*.png" LogicalName="row_%(Filename)" />
+    <EmbeddedResource Include="fonts\OFL.txt" LogicalName="font_license" />
+    <Resource Include="fonts\*.ttf" />
+    <EmbeddedResource Include="model\upscale.bin" LogicalName="upscale" />
+    <EmbeddedResource Include="model\digits.txt" LogicalName="digits" />
+    <EmbeddedResource Include="model\honey_digits.txt" LogicalName="honey_digits" />
+    <EmbeddedResource Include="sounds\*.wav" LogicalName="%(Filename)" />
+  </ItemGroup>
+</Project>
